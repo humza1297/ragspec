@@ -1,6 +1,7 @@
 """The summary hook reports only what changed in RAG YAML files during a turn."""
 
 import json
+import os
 import subprocess
 import sys
 import uuid
@@ -27,6 +28,7 @@ def fire(event, project, session):
         check=False,
         input=json.dumps(payload).encode(),
         capture_output=True,
+        env={k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"},
     )
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)["systemMessage"] if result.stdout.strip() else ""
@@ -80,3 +82,67 @@ def test_reports_lists_and_new_files(tmp_path):
 def test_silent_without_a_snapshot(tmp_path):
     (tmp_path / "rag.yaml").write_text(RAG, encoding="utf-8")
     assert fire("Stop", tmp_path, uuid.uuid4().hex) == ""
+
+
+def changed(tmp_path, before, after):
+    file = tmp_path / "rag.yaml"
+    file.write_text(before, encoding="utf-8")
+    return turn(tmp_path, lambda: file.write_text(after, encoding="utf-8"))
+
+
+def test_list_of_mappings(tmp_path):
+    before = "targets:\n  - name: recall\n    k: 5\n  - name: precision\n"
+    message = changed(tmp_path, before, before.replace("k: 5", "k: 10"))
+    assert "targets[0].k: 5 -> 10" in message
+
+
+def test_long_prompt_shows_the_part_that_changed(tmp_path):
+    start = "prompt: " + "Answer using only the passages. " * 5
+    message = changed(tmp_path, start + "Be brief.\n", start + "Be thorough.\n")
+    old, new = message.splitlines()[-1].split(" -> ")
+    assert "brief" in old
+    assert "thorough" in new
+    assert len(message) < 250
+
+
+def test_quotes_and_wrapped_values(tmp_path):
+    before = "a: \"Say \\\"hi\\\" to {a}\"\nb: 'Don''t guess'\nc: [3,\n  5]\nd: one\n  two\n"
+    after = before.replace("{a}", "{b}").replace("guess", "invent")
+    after = after.replace("5]", "10]").replace("  two", "  three")
+    message = changed(tmp_path, before, after)
+    assert "Don't guess -> Don't invent" in message
+    assert "c: [3, 5] -> [3, 10]" in message
+    assert "d: one two -> one three" in message
+    assert "{b}" in message
+
+
+def test_empty_is_not_removed(tmp_path):
+    message = changed(tmp_path, "prefix: x\nreranker: y\n", 'prefix: ""\nreranker:\n')
+    assert 'prefix: x -> ""' in message
+    assert "reranker: y -> (empty)" in message
+
+
+def test_type_change_is_visible(tmp_path):
+    assert 'top_k: 5 -> "5"' in changed(tmp_path, "top_k: 5\n", 'top_k: "5"\n')
+
+
+def test_invalid_yaml_is_reported(tmp_path):
+    assert "not valid YAML" in changed(tmp_path, "top_k: 5\n", "top_k: [5\n")
+
+
+def test_interrupted_turn_is_reported_at_the_next_prompt(tmp_path):
+    file, session = tmp_path / "rag.yaml", uuid.uuid4().hex
+    file.write_text("top_k: 5\n", encoding="utf-8")
+    fire("UserPromptSubmit", tmp_path, session)
+    file.write_text("top_k: 10\n", encoding="utf-8")
+    assert "top_k: 5 -> 10" in fire("UserPromptSubmit", tmp_path, session)
+    assert fire("Stop", tmp_path, session) == ""
+
+
+def test_your_own_edits_between_turns_are_not_reported(tmp_path):
+    file, session = tmp_path / "rag.yaml", uuid.uuid4().hex
+    file.write_text("top_k: 5\n", encoding="utf-8")
+    fire("UserPromptSubmit", tmp_path, session)
+    fire("Stop", tmp_path, session)
+    file.write_text("top_k: 10\n", encoding="utf-8")
+    assert fire("UserPromptSubmit", tmp_path, session) == ""

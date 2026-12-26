@@ -138,3 +138,110 @@ def test_powershell(repos):
     assert run_hook(message, repos["feature"], "PowerShell") == "allow"
     windows = f"Set-Location '{repos['main']}'; git push"
     assert run_hook(windows, repos["feature"], "PowerShell") == "deny"
+
+
+BLOCKED_BASH = [
+    "if true; then git push origin main; fi",
+    "timeout 60 git push origin main",
+    "time git push origin main",
+    "env X=1 git push origin main",
+    "! git push origin main",
+    "{ git push origin main; }",
+    "for i in 1 2; do git push origin main; done",
+    'echo "$(git push origin main 2>&1)"',
+    "echo `git push origin main`",
+    "git commit -m x && \\\ngit push origin main",
+    "git push \\\n  origin main",
+    "# don't wait\ngit push origin main\n# it's done",
+    'eval "git push origin main"',
+    "bash -lc 'git push origin main'",
+    "echo main | xargs git push origin",
+    "git checkout - && git push",
+    "git branch -M main && git push",
+    "git push origin main > log.txt 2>&1",
+]
+
+BLOCKED_POWERSHELL = [
+    "git add -A; if ($?) { git push origin main }",
+    "try { git push origin main } catch { Write-Output 'failed' }",
+    "$out = git push origin main 2>&1",
+    "$out=git push origin main",
+    "cmd /c git push origin main",
+    'cmd /c "git push origin main"',
+    "powershell -NoProfile -Command git push origin main",
+    "git push `\n  origin main",
+    "& git push origin main",
+    "& 'C:\\Program Files\\Git\\cmd\\git.exe' push origin main",
+    'Write-Output "$(git push origin main)"',
+]
+
+ALLOWED_BASH = [
+    "# don't push to main\ngit push origin feature",
+    "git push origin feature # main",
+    "git push origin fix#1",
+    "if true; then git push origin feature; fi",
+    "git push -u origin feature 2>&1 | tail -5",
+    "git stash push -m 'main work' && git stash show stash@{0}",
+]
+
+
+@pytest.mark.parametrize("command", BLOCKED_BASH)
+def test_blocks_wrapped_bash_pushes(command, repos):
+    assert run_hook(command, repos["feature"]) == "deny"
+
+
+@pytest.mark.parametrize("command", BLOCKED_POWERSHELL)
+def test_blocks_wrapped_powershell_pushes(command, repos):
+    assert run_hook(command, repos["feature"], "PowerShell") == "deny"
+
+
+@pytest.mark.parametrize("command", ALLOWED_BASH)
+def test_allows_harmless_lookalikes(command, repos):
+    assert run_hook(command, repos["feature"]) == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push origin 2>&1 | tail -5",
+        "git push 2>/dev/null",
+        "git checkout . && git push",
+        "git checkout README.md && git push",
+    ],
+)
+def test_still_on_main(command, repos):
+    assert run_hook(command, repos["main"]) == "deny"
+
+
+@pytest.mark.parametrize(
+    "command", ["git push --tags", "git checkout -b topic && cd . && git push -u origin HEAD"]
+)
+def test_allowed_from_main(command, repos):
+    assert run_hook(command, repos["main"]) == "allow"
+
+
+@pytest.mark.parametrize("move", ["Push-Location", "sl", "cd"])
+def test_powershell_directory_aliases(move, repos):
+    command = f"{move} '{repos['main']}'; git push"
+    assert run_hook(command, repos["feature"], "PowerShell") == "deny"
+
+
+def test_returning_to_the_first_directory(repos):
+    command = f'pushd "{repos["feature"].as_posix()}" && popd && git push'
+    assert run_hook(command, repos["main"]) == "deny"
+
+
+def test_blocks_branch_whose_upstream_is_main(tmp_path):
+    remote, work = tmp_path / "remote.git", tmp_path / "work"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
+    git(work, "config", "user.name", "t")
+    git(work, "config", "user.email", "t@example.com")
+    git(work, "commit", "-q", "--allow-empty", "-m", "start")
+    git(work, "remote", "add", "origin", str(remote))
+    git(work, "push", "-q", "-u", "origin", "main")
+    git(work, "checkout", "-q", "-b", "topic", "--track", "origin/main")
+    assert run_hook("git push", work) == "allow"  # git itself refuses this one by default
+    git(work, "config", "push.default", "upstream")
+    assert run_hook("git push", work) == "deny"
+    assert run_hook("git checkout topic && git push", work) == "deny"

@@ -2,16 +2,15 @@
 
 Reads the command Claude is about to run and denies it if a `git push` in it
 would land on a protected branch, or if the destination can't be worked out.
-It is a guard against mistakes, not a security boundary: a script that pushes
-internally is not seen. Use GitHub branch protection for a hard guarantee.
+It is a guard against mistakes, not a security boundary: git aliases, scripts
+that push internally and text piped into a shell are not seen. Use GitHub
+branch protection for a hard guarantee.
 """
 
 import json
 import re
-import shlex
 import subprocess
 import sys
-from itertools import pairwise
 
 PROTECTED = {"main", "master"}
 REASON = (
@@ -19,10 +18,34 @@ REASON = (
     "Create a branch (git switch -c <name>), push it (git push -u origin <name>), "
     "then open a pull request with: gh pr create"
 )
-SEPARATORS = set(";&|()<>\n")
-SHELLS = {"bash", "sh", "zsh", "pwsh", "powershell", "cmd"}
+# Words that can come before the real command.
+KEYWORDS = set(
+    [
+        "if",
+        "then",
+        "else",
+        "elif",
+        "do",
+        "while",
+        "until",
+        "!",
+        "time",
+        "try",
+        "catch",
+        "finally",
+        "return",
+    ]
+)
+WRAPPERS = set(
+    ["timeout", "env", "sudo", "nohup", "command", "exec", "nice", "stdbuf", "winpty", "xargs"]
+)
+POWERSHELLS = {"pwsh", "powershell"}
+SHELLS = {"bash", "sh", "zsh", "cmd"} | POWERSHELLS
+EVALUATORS = {"eval", "iex", "invoke-expression"}
+CHANGE_DIRECTORY = {"cd", "chdir", "sl", "set-location", "pushd", "push-location"}
 GIT_OPTIONS_WITH_VALUE = {"-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 PUSH_OPTIONS_WITH_VALUE = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
+UNKNOWN = ""
 
 
 class Blocked(Exception):
@@ -32,126 +55,266 @@ class Blocked(Exception):
 def strip_text_blocks(command):
     """Remove heredocs and PowerShell here-strings: they are text, not commands."""
     command = re.sub(r"@(['\"])\r?\n.*?\r?\n\1@", "TEXT", command, flags=re.DOTALL)
-    return re.sub(
-        r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?\n[ \t]*\2(?=\s|$)", r"\3", command, flags=re.DOTALL
-    )
+    heredoc = r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?\n[ \t]*\2(?=\s|$)"
+    return re.sub(heredoc, r"\3", command, flags=re.DOTALL)
 
 
-def split_commands(command, powershell):
-    """Yield each simple command as a list of words."""
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()<>\n")
-    lexer.whitespace = " \t\r"
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    if powershell:
-        lexer.escape = ""
-    words = []
-    for token in lexer:
-        if token and set(token) <= SEPARATORS:
-            if words:
-                yield words
-            words = []
+def closing_paren(text, start):
+    """Index of the ')' that closes the '(' just before start."""
+    depth = 1
+    for i in range(start, len(text)):
+        depth += {"(": 1, ")": -1}.get(text[i], 0)
+        if depth == 0:
+            return i
+    raise ValueError("unclosed $(")
+
+
+def split_commands(text, powershell):
+    """Return each simple command as a list of words, in order.
+
+    Handles quotes, escapes, comments, redirections, line continuations and
+    commands inside "$(...)". Raises ValueError if a quote is never closed.
+    """
+    escape = "`" if powershell else "\\"
+    commands, words, word = [], [], None  # word is None between words
+    skip_word = False  # the next word is a redirection target
+    i = 0
+
+    def end_word():
+        nonlocal word, skip_word
+        if word is not None:
+            if not skip_word:
+                words.append(word)
+            skip_word = False
+        word = None
+
+    def end_command():
+        nonlocal words, skip_word
+        end_word()
+        skip_word = False
+        if words:
+            commands.append(words)
+        words = []
+
+    while i < len(text):
+        char, following = text[i], text[i + 1 : i + 2]
+        i += 1
+        if char == escape and following:
+            if text.startswith("\r\n", i):
+                i += 2
+            else:
+                i += 1
+                if following != "\n":
+                    word = (word or "") + following
+        elif char == "'":
+            word = word or ""
+            while True:
+                end = text.index("'", i)
+                word += text[i:end]
+                i = end + 1
+                if not (powershell and text.startswith("'", i)):
+                    break
+                word += "'"
+                i += 1
+        elif char == '"':
+            word = word or ""
+            while True:
+                if i >= len(text):
+                    raise ValueError("unclosed quote")
+                inner, after = text[i], text[i + 1 : i + 2]
+                i += 1
+                if inner == '"':
+                    if not (powershell and after == '"'):
+                        break
+                    word += '"'
+                    i += 1
+                elif inner == escape and after and (powershell or after in '"\\$`\n'):
+                    word += "" if after == "\n" else after
+                    i += 1
+                elif inner == "$" and after == "(":
+                    end = closing_paren(text, i + 1)
+                    commands += split_commands(text[i + 1 : end], powershell)
+                    word += "$(...)"
+                    i = end + 1
+                elif inner == "`":
+                    end = text.index("`", i)
+                    commands += split_commands(text[i:end], powershell)
+                    word += "$(...)"
+                    i = end + 1
+                else:
+                    word += inner
+        elif char in " \t\r":
+            end_word()
+        elif char == "#" and word is None:
+            newline = text.find("\n", i)
+            i = len(text) if newline < 0 else newline
+        elif char in "<>" and following != "(":
+            if word is not None and re.fullmatch(r"\d+|\*", word):
+                word = None  # the 2 in 2>&1
+            end_word()
+            while text[i : i + 1] in {">", "<", "&", "|"}:
+                i += 1
+            skip_word = True
+        elif char in ";&|()<>\n`" or (char in "{}" and "{" not in (word or "")):
+            end_command()
         else:
-            words.append(token)
-    if words:
-        yield words
+            word = (word or "") + char
+    end_command()
+    return commands
 
 
 def program(word):
     return re.split(r"[\\/]", word)[-1].lower().removesuffix(".exe")
 
 
-def windows_path(path):
-    """Git for Windows run from Python doesn't understand /d/folder."""
-    match = re.match(r"^/([a-zA-Z])(/.*)?$", path)
-    return f"{match[1]}:{match[2] or '/'}" if match and sys.platform == "win32" else path
+def find_program(words):
+    """Drop keywords, assignments and wrappers such as `timeout 60`."""
+    words = list(words)
+    while words:
+        name = program(words[0])
+        assignment = re.match(r"^(\$[\w:]+\s*\+?=|\w+=)(.*)", words[0], re.DOTALL)
+        if name in KEYWORDS:
+            words = words[1:]
+        elif assignment:
+            runs_now = assignment[1].startswith("$") and assignment[2]
+            words = [assignment[2], *words[1:]] if runs_now else words[1:]
+        elif words[0].startswith("$") and words[1:2] in (["="], ["+="]):
+            words = words[2:]
+        elif name in WRAPPERS:
+            known = {"git"} | SHELLS | EVALUATORS
+            start = next((i for i, w in enumerate(words) if program(w) in known), None)
+            if start is None:
+                return []
+            words = words[start:]
+            if name == "xargs" and program(words[0]) == "git" and "push" in words:
+                raise Blocked("xargs adds the push destination, so I can't see it")
+        else:
+            break
+    return words
+
+
+def shell_script(name, args):
+    """The command text passed to bash -c, powershell -Command or cmd /c."""
+    for i, arg in enumerate(args):
+        flag = arg.lower()
+        if name in POWERSHELLS and flag in {"-c", "-command"}:
+            return " ".join(args[i + 1 :])
+        if name == "cmd" and flag in {"/c", "/k"}:
+            return " ".join(args[i + 1 :])
+        if name not in POWERSHELLS | {"cmd"} and re.fullmatch(r"-[a-z]*c", flag):
+            return " ".join(args[i + 1 : i + 2])
+    return ""
 
 
 def join(base, path):
-    path = windows_path(path)
+    drive = re.match(r"^/([a-zA-Z])(/.*)?$", path)
+    if drive and sys.platform == "win32":  # Git Bash writes D:/ as /d/
+        path = f"{drive[1]}:{drive[2] or '/'}"
     return path if re.match(r"^([a-zA-Z]:|[\\/~])", path) else f"{base}/{path}"
 
 
 def git_output(cwd, *args):
     try:
         result = subprocess.run(
-            ["git", "-C", cwd, *args],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=5,
+            ["git", "-C", cwd, *args], check=False, capture_output=True, text=True, timeout=5
         )
     except (OSError, subprocess.SubprocessError):
         return ""
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
-def check_push(args, cwd, branch):
-    positional, options_done, skip = [], False, False
-    for arg in args:
-        if skip:
-            skip = False
-        elif options_done or not arg.startswith("-"):
-            positional.append(arg)
-        elif arg == "--":
-            options_done = True
-        elif arg in {"--all", "--mirror", "--branches"}:
-            raise Blocked(f"{arg} would also push main")
-        elif arg in PUSH_OPTIONS_WITH_VALUE:
-            skip = True
+class Checker:
+    """Follows directory and branch changes through a command."""
 
-    current = branch or git_output(cwd, "symbolic-ref", "--short", "HEAD")
-    refspecs = positional[1:]
-    if not refspecs:
-        if not current:
-            raise Blocked("I can't tell which branch this pushes")
-        upstream = "" if branch else git_output(cwd, "rev-parse", "--abbrev-ref", "@{push}")
-        if current in PROTECTED or upstream.partition("/")[2] in PROTECTED:
-            raise Blocked("this pushes the current branch to main")
-    for refspec in refspecs:
-        source, colon, target = refspec.lstrip("+").partition(":")
-        target = (target if colon else source).removeprefix("refs/heads/")
-        if target in {"HEAD", "@"}:
-            target = current
-        if not target or re.search(r"[$*`%{]", target):
-            raise Blocked(f"I can't tell where '{refspec}' pushes to")
-        if target in PROTECTED:
-            raise Blocked(f"'{refspec}' pushes to {target}")
+    def __init__(self, cwd):
+        self.cwd = cwd
+        self.previous = []  # for popd
+        self.branches = {}  # repo -> branch the command itself switched to
 
+    def repo(self, path):
+        return git_output(path, "rev-parse", "--show-toplevel") or path
 
-def check(command, cwd, powershell):
-    branch = None  # set once the command itself switches branch
-    for words in split_commands(strip_text_blocks(command), powershell):
-        while words and re.match(r"^\w+=", words[0]):
-            words = words[1:]
+    def check(self, command, powershell):
+        for words in split_commands(strip_text_blocks(command), powershell):
+            self.check_words(find_program(words), powershell)
+
+    def check_words(self, words, powershell):
         if not words:
-            continue
+            return
         name, args = program(words[0]), words[1:]
-
-        if name in {"cd", "pushd", "set-location"}:
-            paths = [a for a in args if not a.startswith("-")]
-            if paths:
-                cwd, branch = join(cwd, paths[0]), None
+        if name in CHANGE_DIRECTORY:
+            self.previous.append(self.cwd)
+            paths = [a for a in args if not a.startswith("-") or a == "-"]
+            self.cwd = join(self.cwd, paths[0]) if paths else "~"
+        elif name in {"popd", "pop-location"}:
+            self.cwd = self.previous.pop() if self.previous else "~"
+        elif name in EVALUATORS:
+            self.check(" ".join(args), powershell)
         elif name in SHELLS:
-            for flag, script in pairwise(args):
-                if flag.lower() in {"-c", "-lc", "-command", "/c"}:
-                    check(script, cwd, name in {"pwsh", "powershell"})
+            self.check(shell_script(name, args), name in POWERSHELLS)
         elif name == "git":
-            here = cwd
-            while args and args[0].startswith("-"):
-                if args[0] == "-C" and len(args) > 1:
-                    here, args = join(here, args[1]), args[2:]
-                else:
-                    args = args[2 if args[0] in GIT_OPTIONS_WITH_VALUE else 1 :]
-            if not args:
-                continue
-            if args[0] in {"checkout", "switch"} and "--" not in args:
-                names = [a for a in args[1:] if not a.startswith("-")]
-                creating = {"-b", "-B", "-c", "-C"} & set(args)
-                if names and (creating or len(names) == 1):
-                    branch = names[0]
-            elif args[0] == "push":
-                check_push(args[1:], here, branch)
+            self.check_git(args)
+
+    def check_git(self, args):
+        path = self.cwd
+        while args and args[0].startswith("-"):
+            if args[0] == "-C" and len(args) > 1:
+                path, args = join(path, args[1]), args[2:]
+            else:
+                args = args[2 if args[0] in GIT_OPTIONS_WITH_VALUE else 1 :]
+        if not args:
+            return
+        action, args = args[0], args[1:]
+        names = [a for a in args if not a.startswith("-")]
+        if action in {"checkout", "switch"} and "--" not in args:
+            creating = {"-b", "-B", "-c", "-C", "--create", "--orphan"} & set(args)
+            if "-" in args:
+                self.branches[self.repo(path)] = UNKNOWN
+            elif names and (creating or (len(names) == 1 and self.is_branch(path, names[0]))):
+                self.branches[self.repo(path)] = names[0]
+        elif action == "branch" and names and {"-m", "-M", "--move"} & set(args):
+            self.branches[self.repo(path)] = names[-1]
+        elif action == "push":
+            self.check_push(path, args)
+
+    def is_branch(self, path, name):
+        """Tell `git checkout topic` from `git checkout README.md`."""
+        refs = (f"refs/heads/{name}", f"refs/remotes/origin/{name}")
+        return name in PROTECTED or any(
+            git_output(path, "rev-parse", "--verify", "--quiet", ref) for ref in refs
+        )
+
+    def check_push(self, path, args):
+        positional, skip = [], False
+        for arg in args:
+            if skip:
+                skip = False
+            elif not arg.startswith("-"):
+                positional.append(arg)
+            elif arg in {"--all", "--mirror", "--branches"}:
+                raise Blocked(f"{arg} would also push main")
+            elif arg in PUSH_OPTIONS_WITH_VALUE:
+                skip = True
+
+        current = self.branches.get(self.repo(path))
+        if current is None:
+            current = git_output(path, "symbolic-ref", "--short", "HEAD")
+        refspecs = positional[1:]
+        if not refspecs and "--tags" not in args:
+            if current == UNKNOWN:
+                raise Blocked("I can't tell which branch this pushes")
+            target = git_output(path, "rev-parse", "--abbrev-ref", f"{current}@{{push}}")
+            if current in PROTECTED or target.partition("/")[2] in PROTECTED:
+                raise Blocked("this pushes the current branch to main")
+        for refspec in refspecs:
+            source, colon, target = refspec.lstrip("+").partition(":")
+            target = (target if colon else source).removeprefix("refs/heads/")
+            if target in {"HEAD", "@"}:
+                target = current
+            if not target or re.search(r"[$*%{]", target):
+                raise Blocked(f"I can't tell where '{refspec}' pushes to; write the branch name")
+            if target in PROTECTED:
+                raise Blocked(f"'{refspec}' pushes to {target}")
 
 
 def reason_to_block(payload):
@@ -160,7 +323,8 @@ def reason_to_block(payload):
     if "push" not in command:
         return None
     try:
-        check(command, payload.get("cwd") or ".", payload.get("tool_name") == "PowerShell")
+        checker = Checker(payload.get("cwd") or ".")
+        checker.check(command, payload.get("tool_name") == "PowerShell")
     except Blocked as error:
         return REASON.format(why=error)
     except ValueError:  # unbalanced quotes
