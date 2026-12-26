@@ -127,7 +127,9 @@ def test_type_change_is_visible(tmp_path):
 
 
 def test_invalid_yaml_is_reported(tmp_path):
-    assert "not valid YAML" in changed(tmp_path, "top_k: 5\n", "top_k: [5\n")
+    message = changed(tmp_path, "top_k: 5\nmethod: bm25\n", "top_k: [5\nmethod: bm25\n")
+    assert "not valid YAML" in message
+    assert "removed" not in message
 
 
 def test_interrupted_turn_is_reported_at_the_next_prompt(tmp_path):
@@ -146,3 +148,12 @@ def test_your_own_edits_between_turns_are_not_reported(tmp_path):
     fire("Stop", tmp_path, session)
     file.write_text("top_k: 10\n", encoding="utf-8")
     assert fire("UserPromptSubmit", tmp_path, session) == ""
+
+
+def test_reports_changes_when_claude_resumes_without_a_prompt(tmp_path):
+    file, session = tmp_path / "rag.yaml", uuid.uuid4().hex
+    file.write_text("top_k: 5\n", encoding="utf-8")
+    fire("UserPromptSubmit", tmp_path, session)
+    fire("Stop", tmp_path, session)
+    file.write_text("top_k: 10\n", encoding="utf-8")
+    assert "top_k: 5 -> 10" in fire("Stop", tmp_path, session)

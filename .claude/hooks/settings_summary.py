@@ -15,6 +15,7 @@ from pathlib import Path
 NAMES = {"rag.yaml", "rag.yml", "experiments.yaml", "experiments.yml"}
 SKIP = {".git", ".venv", "node_modules", "runs", "__pycache__"}
 WIDTH = 60
+INVALID = "(whole file)"
 
 
 def load_parser():
@@ -60,7 +61,7 @@ def read_all(project):
             try:
                 settings = flatten(parser.load(path.read_text(encoding="utf-8")))
             except Exception:  # noqa: BLE001 - any unreadable file is worth showing, not crashing
-                settings = {"(whole file)": "not valid YAML"}
+                settings = {INVALID: "not valid YAML"}
             found[path.relative_to(project).as_posix()] = settings
     return found
 
@@ -82,6 +83,9 @@ def compare(before, after):
     lines = []
     for file in sorted(before.keys() | after.keys()):
         old, new = before.get(file, {}), after.get(file, {})
+        if (INVALID in old) != (INVALID in new):
+            lines += [file, "  not valid YAML" if INVALID in new else "  valid YAML again"]
+            continue
         changes = []
         for key in dict.fromkeys([*old, *new]):
             if old.get(key) != new.get(key):
@@ -106,7 +110,7 @@ def main():
         return
     if snapshot.exists():
         saved = json.loads(snapshot.read_text(encoding="utf-8"))
-        changes = compare(saved["files"], current) if saved["working"] else []
+        changes = compare(saved["files"], current) if stopping or saved["working"] else []
         if changes:
             print(json.dumps({"systemMessage": "\n".join(["RAG settings changed:", *changes])}))
     snapshot.parent.mkdir(exist_ok=True)

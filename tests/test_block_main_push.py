@@ -245,3 +245,45 @@ def test_blocks_branch_whose_upstream_is_main(tmp_path):
     git(work, "config", "push.default", "upstream")
     assert run_hook("git push", work) == "deny"
     assert run_hook("git checkout topic && git push", work) == "deny"
+
+
+def test_subshell_does_not_change_the_outer_directory(repos):
+    main, feature = repos["main"].as_posix(), repos["feature"].as_posix()
+    assert run_hook(f'(cd "{feature}" && git status); git push', repos["main"]) == "deny"
+    assert run_hook(f'(cd "{main}" && git status); git push', repos["feature"]) == "allow"
+    assert run_hook(f'(cd "{main}" && git push)', repos["feature"]) == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git -C ${DIR} push origin main",
+        "git -C $(pwd) push origin main",
+        "git push https://${TOKEN}@github.com/a/b main",
+        "git push $(git remote) main",
+        "git push origin heads/main",
+        "echo $(git push origin main)",
+    ],
+)
+def test_blocks_pushes_with_unquoted_substitutions(command, repos):
+    assert run_hook(command, repos["feature"]) == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git commit -m \"$(printf 'x\\n1) add push guard\\n2) tidy')\" && git push origin feature",
+        'cd "$(git rev-parse --show-toplevel)" && git push',
+        'git push -u origin "$(git branch --show-current)"',
+    ],
+)
+def test_common_substitutions(command, repos):
+    assert run_hook(command, repos["feature"]) == "allow"
+
+
+def test_current_branch_substitution_on_main(repos):
+    assert run_hook("git push origin $(git branch --show-current)", repos["main"]) == "deny"
+
+
+def test_combined_create_flag(repos):
+    assert run_hook("git checkout -qb topic && git push -u origin HEAD", repos["main"]) == "allow"

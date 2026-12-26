@@ -4,7 +4,7 @@ One at a time. Each is done only when its check passes and a subagent has review
 
 | # | Checkpoint | Done when | Status |
 |---|---|---|---|
-| 1 | Repo, scaffolding and hooks | Tests and lint pass; Claude's push to `main` is blocked and a feature-branch push works; a pull request is open | In progress |
+| 1 | Repo, scaffolding and hooks | Tests and lint pass; Claude's push to `main` is blocked and a feature-branch push works; a pull request is open | Done, in review (PR 1) |
 | 2 | AutoRAG runs on Windows with Ollama | One trial finishes and writes recall and precision scores for a handful of questions | Not started |
 | 3 | Settings spec and checks | `ragspec check` accepts a valid file and explains `top_k: -3`, a misspelled name and an unused setting | Not started |
 | 4 | Template and `show` | `ragspec init` writes a commented file that passes `check`; `ragspec show` lists current, default and allowed values | Not started |

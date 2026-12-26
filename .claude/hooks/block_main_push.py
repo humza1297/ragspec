@@ -19,26 +19,33 @@ REASON = (
     "then open a pull request with: gh pr create"
 )
 # Words that can come before the real command.
-KEYWORDS = set(
-    [
-        "if",
-        "then",
-        "else",
-        "elif",
-        "do",
-        "while",
-        "until",
-        "!",
-        "time",
-        "try",
-        "catch",
-        "finally",
-        "return",
-    ]
-)
-WRAPPERS = set(
-    ["timeout", "env", "sudo", "nohup", "command", "exec", "nice", "stdbuf", "winpty", "xargs"]
-)
+KEYWORDS = {
+    "if",
+    "then",
+    "else",
+    "elif",
+    "do",
+    "while",
+    "until",
+    "!",
+    "time",
+    "try",
+    "catch",
+    "finally",
+    "return",
+}
+WRAPPERS = {
+    "timeout",
+    "env",
+    "sudo",
+    "nohup",
+    "command",
+    "exec",
+    "nice",
+    "stdbuf",
+    "winpty",
+    "xargs",
+}
 POWERSHELLS = {"pwsh", "powershell"}
 SHELLS = {"bash", "sh", "zsh", "cmd"} | POWERSHELLS
 EVALUATORS = {"eval", "iex", "invoke-expression"}
@@ -46,6 +53,14 @@ CHANGE_DIRECTORY = {"cd", "chdir", "sl", "set-location", "pushd", "push-location
 GIT_OPTIONS_WITH_VALUE = {"-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 PUSH_OPTIONS_WITH_VALUE = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
 UNKNOWN = ""
+ENTER_SUBSHELL, LEAVE_SUBSHELL = ["("], [")"]
+REPO_ROOT = "$(git rev-parse --show-toplevel)"
+CURRENT_BRANCH = {
+    "HEAD",
+    "@",
+    "$(git branch --show-current)",
+    "$(git rev-parse --abbrev-ref HEAD)",
+}
 
 
 class Blocked(Exception):
@@ -59,13 +74,22 @@ def strip_text_blocks(command):
     return re.sub(heredoc, r"\3", command, flags=re.DOTALL)
 
 
-def closing_paren(text, start):
-    """Index of the ')' that closes the '(' just before start."""
-    depth = 1
-    for i in range(start, len(text)):
-        depth += {"(": 1, ")": -1}.get(text[i], 0)
-        if depth == 0:
-            return i
+def closing_paren(text, start, escape):
+    """Index of the ')' that closes the '(' just before start, ignoring quoted ones."""
+    depth, quote, i = 1, "", start
+    while i < len(text):
+        char = text[i]
+        if char == escape and quote != "'":
+            i += 1
+        elif quote:
+            quote = "" if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        elif char in "()":
+            depth += 1 if char == "(" else -1
+            if depth == 0:
+                return i
+        i += 1
     raise ValueError("unclosed $(")
 
 
@@ -79,6 +103,19 @@ def split_commands(text, powershell):
     commands, words, word = [], [], None  # word is None between words
     skip_word = False  # the next word is a redirection target
     i = 0
+
+    def substitution(start):
+        """Read the $(...), ${...} or `...` at start; return its text and where it ends."""
+        if text[start] == "`":
+            begin, end = start + 1, text.index("`", start + 1)
+        elif text[start + 1] == "{":
+            end = text.index("}", start)
+            return text[start : end + 1], end + 1
+        else:
+            begin, end = start + 2, closing_paren(text, start + 2, escape)
+        inner = split_commands(text[begin:end], powershell)
+        commands.extend(inner if powershell else [ENTER_SUBSHELL, *inner, LEAVE_SUBSHELL])
+        return f"$({text[begin:end].strip()})", end + 1
 
     def end_word():
         nonlocal word, skip_word
@@ -131,18 +168,14 @@ def split_commands(text, powershell):
                 elif inner == escape and after and (powershell or after in '"\\$`\n'):
                     word += "" if after == "\n" else after
                     i += 1
-                elif inner == "$" and after == "(":
-                    end = closing_paren(text, i + 1)
-                    commands += split_commands(text[i + 1 : end], powershell)
-                    word += "$(...)"
-                    i = end + 1
-                elif inner == "`":
-                    end = text.index("`", i)
-                    commands += split_commands(text[i:end], powershell)
-                    word += "$(...)"
-                    i = end + 1
+                elif (inner == "$" and after and after in "({") or inner == "`":
+                    value, i = substitution(i - 1)
+                    word += value
                 else:
                     word += inner
+        elif (char == "$" and following and following in "({") or (char == "`" and not powershell):
+            value, i = substitution(i - 1)
+            word = (word or "") + value
         elif char in " \t\r":
             end_word()
         elif char == "#" and word is None:
@@ -155,8 +188,10 @@ def split_commands(text, powershell):
             while text[i : i + 1] in {">", "<", "&", "|"}:
                 i += 1
             skip_word = True
-        elif char in ";&|()<>\n`" or (char in "{}" and "{" not in (word or "")):
+        elif char in ";&|()<>\n" or (char in "{}" and "{" not in (word or "")):
             end_command()
+            if char in "()" and not powershell:
+                commands.append(ENTER_SUBSHELL if char == "(" else LEAVE_SUBSHELL)
         else:
             word = (word or "") + char
     end_command()
@@ -229,6 +264,7 @@ class Checker:
     def __init__(self, cwd):
         self.cwd = cwd
         self.previous = []  # for popd
+        self.outer = []  # directories to return to when a (subshell) ends
         self.branches = {}  # repo -> branch the command itself switched to
 
     def repo(self, path):
@@ -236,7 +272,13 @@ class Checker:
 
     def check(self, command, powershell):
         for words in split_commands(strip_text_blocks(command), powershell):
-            self.check_words(find_program(words), powershell)
+            if words is ENTER_SUBSHELL:
+                self.outer.append((self.cwd, list(self.previous)))
+            elif words is LEAVE_SUBSHELL:
+                if self.outer:
+                    self.cwd, self.previous = self.outer.pop()
+            else:
+                self.check_words(find_program(words), powershell)
 
     def check_words(self, words, powershell):
         if not words:
@@ -245,7 +287,10 @@ class Checker:
         if name in CHANGE_DIRECTORY:
             self.previous.append(self.cwd)
             paths = [a for a in args if not a.startswith("-") or a == "-"]
-            self.cwd = join(self.cwd, paths[0]) if paths else "~"
+            if paths[:1] == [REPO_ROOT]:
+                self.cwd = self.repo(self.cwd)
+            else:
+                self.cwd = join(self.cwd, paths[0]) if paths else "~"
         elif name in {"popd", "pop-location"}:
             self.cwd = self.previous.pop() if self.previous else "~"
         elif name in EVALUATORS:
@@ -267,7 +312,7 @@ class Checker:
         action, args = args[0], args[1:]
         names = [a for a in args if not a.startswith("-")]
         if action in {"checkout", "switch"} and "--" not in args:
-            creating = {"-b", "-B", "-c", "-C", "--create", "--orphan"} & set(args)
+            creating = any(re.fullmatch(r"-[a-zA-Z]*[bBcC]|--create|--orphan", a) for a in args)
             if "-" in args:
                 self.branches[self.repo(path)] = UNKNOWN
             elif names and (creating or (len(names) == 1 and self.is_branch(path, names[0]))):
@@ -308,8 +353,9 @@ class Checker:
                 raise Blocked("this pushes the current branch to main")
         for refspec in refspecs:
             source, colon, target = refspec.lstrip("+").partition(":")
-            target = (target if colon else source).removeprefix("refs/heads/")
-            if target in {"HEAD", "@"}:
+            target = (target if colon else source).removeprefix("refs/")
+            target = target.removeprefix("heads/")
+            if target in CURRENT_BRANCH:
                 target = current
             if not target or re.search(r"[$*%{]", target):
                 raise Blocked(f"I can't tell where '{refspec}' pushes to; write the branch name")
