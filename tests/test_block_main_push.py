@@ -287,3 +287,51 @@ def test_current_branch_substitution_on_main(repos):
 
 def test_combined_create_flag(repos):
     assert run_hook("git checkout -qb topic && git push -u origin HEAD", repos["main"]) == "allow"
+
+
+def test_common_ways_to_name_a_directory(repos, monkeypatch):
+    main, feature = repos["main"], repos["feature"]
+    (feature / "sub").mkdir(exist_ok=True)
+    root = "$(git rev-parse --show-toplevel)"
+    for home, expected in ((feature, "allow"), (main, "deny")):
+        monkeypatch.setenv("USERPROFILE", str(home))
+        monkeypatch.setenv("HOME", str(home))
+        elsewhere = main if home == feature else feature
+        assert run_hook("cd ~ && git push", elsewhere) == expected
+        assert run_hook('cd "$HOME/." && git push', elsewhere) == expected
+        assert run_hook(f'git -C "{root}" push -u origin HEAD', home) == expected
+    assert run_hook(f'cd "{root}/sub" && git push', feature) == "allow"
+
+
+def test_cd_dash_returns_to_the_previous_directory(repos):
+    main, feature = repos["main"].as_posix(), repos["feature"].as_posix()
+    assert run_hook(f'cd "{main}" && cd - && git push', feature) == "allow"
+    assert run_hook(f'cd "{feature}" && cd - && git push', main) == "deny"
+    assert run_hook("cd - && git push", feature) == "deny"
+
+
+def test_branch_created_earlier_in_the_command(repos):
+    command = "git branch topic && git checkout topic && git push -u origin HEAD"
+    assert run_hook(command, repos["main"]) == "allow"
+
+
+def test_directory_change_inside_a_nested_shell_stays_there(repos):
+    feature = repos["feature"].as_posix()
+    assert run_hook(f'bash -c "cd {feature!r} && git status"; git push', repos["main"]) == "deny"
+    assert run_hook(f'x=$(cd "{feature}"; pwd); git push', repos["main"]) == "deny"
+
+
+def test_powershell_parentheses_share_the_directory(repos):
+    command = f"(cd '{repos['main']}'); git push"
+    assert run_hook(command, repos["feature"], "PowerShell") == "deny"
+
+
+def test_escaped_parenthesis_inside_a_substitution(repos):
+    command = 'echo "$(echo \\) ; git push origin main)"'
+    assert run_hook(command, repos["feature"]) == "deny"
+
+
+def test_abbrev_ref_substitution(repos):
+    command = "git push -u origin $(git rev-parse --abbrev-ref HEAD)"
+    assert run_hook(command, repos["feature"]) == "allow"
+    assert run_hook(command, repos["main"]) == "deny"

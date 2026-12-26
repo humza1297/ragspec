@@ -8,6 +8,7 @@ branch protection for a hard guarantee.
 """
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -53,6 +54,7 @@ CHANGE_DIRECTORY = {"cd", "chdir", "sl", "set-location", "pushd", "push-location
 GIT_OPTIONS_WITH_VALUE = {"-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 PUSH_OPTIONS_WITH_VALUE = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
 UNKNOWN = ""
+UNKNOWN_DIRECTORY = "/unknown-directory"
 ENTER_SUBSHELL, LEAVE_SUBSHELL = ["("], [")"]
 REPO_ROOT = "$(git rev-parse --show-toplevel)"
 CURRENT_BRANCH = {
@@ -263,20 +265,33 @@ class Checker:
 
     def __init__(self, cwd):
         self.cwd = cwd
+        self.last = None  # for cd -
         self.previous = []  # for popd
         self.outer = []  # directories to return to when a (subshell) ends
         self.branches = {}  # repo -> branch the command itself switched to
+        self.created = set()  # branches made with `git branch <name>`
 
     def repo(self, path):
         return git_output(path, "rev-parse", "--show-toplevel") or path
 
+    def resolve(self, path):
+        """Turn a directory as written in the command into a real path."""
+        if path == "-":
+            return self.last or UNKNOWN_DIRECTORY
+        if path.startswith(REPO_ROOT):
+            return self.repo(self.cwd) + path.removeprefix(REPO_ROOT)
+        home = re.match(r"^(~|\$HOME|\$\{HOME\}|\$env:USERPROFILE)(?=[\\/]|$)", path)
+        if home:
+            return os.path.expanduser("~") + path[home.end() :]
+        return join(self.cwd, path)
+
     def check(self, command, powershell):
         for words in split_commands(strip_text_blocks(command), powershell):
             if words is ENTER_SUBSHELL:
-                self.outer.append((self.cwd, list(self.previous)))
+                self.outer.append((self.cwd, self.last, list(self.previous)))
             elif words is LEAVE_SUBSHELL:
                 if self.outer:
-                    self.cwd, self.previous = self.outer.pop()
+                    self.cwd, self.last, self.previous = self.outer.pop()
             else:
                 self.check_words(find_program(words), powershell)
 
@@ -285,18 +300,19 @@ class Checker:
             return
         name, args = program(words[0]), words[1:]
         if name in CHANGE_DIRECTORY:
-            self.previous.append(self.cwd)
             paths = [a for a in args if not a.startswith("-") or a == "-"]
-            if paths[:1] == [REPO_ROOT]:
-                self.cwd = self.repo(self.cwd)
-            else:
-                self.cwd = join(self.cwd, paths[0]) if paths else "~"
+            target = self.resolve(paths[0] if paths else "~")
+            self.previous.append(self.cwd)
+            self.cwd, self.last = target, self.cwd
         elif name in {"popd", "pop-location"}:
-            self.cwd = self.previous.pop() if self.previous else "~"
+            self.last = self.cwd
+            self.cwd = self.previous.pop() if self.previous else UNKNOWN_DIRECTORY
         elif name in EVALUATORS:
             self.check(" ".join(args), powershell)
         elif name in SHELLS:
+            before = self.cwd, self.last, list(self.previous)
             self.check(shell_script(name, args), name in POWERSHELLS)
+            self.cwd, self.last, self.previous = before
         elif name == "git":
             self.check_git(args)
 
@@ -304,7 +320,7 @@ class Checker:
         path = self.cwd
         while args and args[0].startswith("-"):
             if args[0] == "-C" and len(args) > 1:
-                path, args = join(path, args[1]), args[2:]
+                path, args = self.resolve(args[1]), args[2:]
             else:
                 args = args[2 if args[0] in GIT_OPTIONS_WITH_VALUE else 1 :]
         if not args:
@@ -319,13 +335,15 @@ class Checker:
                 self.branches[self.repo(path)] = names[0]
         elif action == "branch" and names and {"-m", "-M", "--move"} & set(args):
             self.branches[self.repo(path)] = names[-1]
+        elif action == "branch" and names and len(names) == len(args):
+            self.created.add(names[0])
         elif action == "push":
             self.check_push(path, args)
 
     def is_branch(self, path, name):
         """Tell `git checkout topic` from `git checkout README.md`."""
         refs = (f"refs/heads/{name}", f"refs/remotes/origin/{name}")
-        return name in PROTECTED or any(
+        return name in PROTECTED | self.created or any(
             git_output(path, "rev-parse", "--verify", "--quiet", ref) for ref in refs
         )
 
