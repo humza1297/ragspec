@@ -1,0 +1,35 @@
+[project]
+name = "ragspec"
+version = "0.1.0.dev0"
+description = "One readable YAML file for RAG settings, with purpose, allowed values and defaults."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "pydantic>=2.9",
+    "rich>=14",
+    "ruamel.yaml>=0.18",
+    "textual>=8",
+    "typer>=0.15",
+]
+
+[project.optional-dependencies]
+autorag = ["AutoRAG==0.3.28", "transformers"]
+
+[project.scripts]
+ragspec = "ragspec.cli:app"
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-xdist>=3", "ruff>=0.9"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ragspec"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100

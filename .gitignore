@@ -1,0 +1,19 @@
+# Python
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+dist/
+
+# RAG data and results made by ragspec
+runs/
+*.parquet
+
+# Local only
+.env
+.claude/settings.local.json
+
+# Private planning notes
+/Master Plan.md
+/Claude Duet - RAG libraries and YAML config.md
