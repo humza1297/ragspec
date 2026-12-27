@@ -30,6 +30,12 @@ packages = ["src/ragspec"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-m 'not autorag'"
+markers = ["autorag: runs a real AutoRAG trial; needs the autorag extra and Ollama"]
 
 [tool.ruff]
 line-length = 100
+
+[tool.uv]
+# AutoRAG's text library (NLTK) refuses to open hard-linked files, which is uv's default on Windows.
+link-mode = "copy"
