@@ -1,6 +1,13 @@
 """One real AutoRAG trial with local Ollama models. Takes about a minute.
 
 Not part of the normal test run. Start it with: uv run --extra autorag pytest -m autorag
+Running this file by its path alone selects nothing; the -m autorag part is needed.
+
+The first run needs internet: AutoRAG downloads two small tokenizers from Hugging Face to count
+tokens. The first run after installing can also take several minutes.
+
+If NLTK reports "Security Violation", the packages were installed as hard links. Reinstall them
+with: uv sync --extra autorag --reinstall
 """
 
 import json
@@ -138,5 +145,7 @@ def test_one_trial_writes_scores_and_answers(tmp_path):
 
     answers = pd.read_parquet(trial / "answer" / "generator" / "0.parquet")["generated_texts"]
     print(answers.tolist())
+    assert len(answers) == len(QUESTIONS)
+    # The last question has a wrong answer key on purpose, so its wording is not checked.
     for answer, expected in zip(answers, ["27", "Thursday", "Kestrel", "Copper Room"]):
         assert expected in answer
