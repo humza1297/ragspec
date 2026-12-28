@@ -15,7 +15,7 @@ from pathlib import Path
 NAMES = {"rag.yaml", "rag.yml", "experiments.yaml", "experiments.yml"}
 SKIP = {".git", ".venv", "node_modules", "runs", "__pycache__"}
 WIDTH = 60
-INVALID = "(whole file)"
+VERSION = 2  # change when the snapshot format changes
 
 
 def load_parser():
@@ -52,6 +52,7 @@ def flatten(value, name=""):
 
 
 def read_all(project):
+    """Return {file: settings}, with None for a file that isn't valid YAML."""
     parser, found = None, {}
     for folder, folders, files in os.walk(project):
         folders[:] = [name for name in folders if name not in SKIP]
@@ -61,7 +62,7 @@ def read_all(project):
             try:
                 settings = flatten(parser.load(path.read_text(encoding="utf-8")))
             except Exception:  # noqa: BLE001 - any unreadable file is worth showing, not crashing
-                settings = {INVALID: "not valid YAML"}
+                settings = None
             found[path.relative_to(project).as_posix()] = settings
     return found
 
@@ -82,11 +83,13 @@ def shorten(old, new):
 def compare(before, after):
     lines = []
     for file in sorted(before.keys() | after.keys()):
-        old, new = before.get(file, {}), after.get(file, {})
-        if (INVALID in old) != (INVALID in new):
-            lines += [file, "  not valid YAML" if INVALID in new else "  valid YAML again"]
+        saved = before.get(file, {"settings": {}, "valid": True})
+        old, new = saved["settings"], after.get(file, {})
+        if new is None:
+            if saved["valid"]:
+                lines += [file, "  not valid YAML"]
             continue
-        changes = []
+        changes = [] if saved["valid"] or file not in after else ["  valid YAML again"]
         for key in dict.fromkeys([*old, *new]):
             if old.get(key) != new.get(key):
                 pair = shorten(old.get(key, "(not set)"), new.get(key, "(removed)"))
@@ -96,25 +99,47 @@ def compare(before, after):
     return lines
 
 
+def remember(before, current):
+    """What to save: for an invalid file, keep its last valid settings."""
+    files = {}
+    for file, settings in current.items():
+        if settings is None:
+            last_valid = before.get(file, {"settings": {}})["settings"]
+            files[file] = {"settings": last_valid, "valid": False}
+        else:
+            files[file] = {"settings": settings, "valid": True}
+    return files
+
+
+def load_snapshot(path):
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return saved if saved.get("version") == VERSION else None
+
+
 def main():
     payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
     project = Path(os.environ.get("CLAUDE_PROJECT_DIR") or payload["cwd"])
     stopping = payload["hook_event_name"] == "Stop"
     session = re.sub(r"\W", "", payload["session_id"])
-    snapshot = Path(tempfile.gettempdir(), "ragspec-hook", f"{session}.json")
+    path = Path(tempfile.gettempdir(), "ragspec-hook", f"{session}.json")
     try:
         current = read_all(project)
     except ImportError:
         if stopping:
             print(json.dumps({"systemMessage": "RAG settings summary is off. Run: uv sync"}))
         return
-    if snapshot.exists():
-        saved = json.loads(snapshot.read_text(encoding="utf-8"))
-        changes = compare(saved["files"], current) if stopping or saved["working"] else []
+    saved = load_snapshot(path)
+    if saved and (stopping or saved["working"]):
+        changes = compare(saved["files"], current)
         if changes:
             print(json.dumps({"systemMessage": "\n".join(["RAG settings changed:", *changes])}))
-    snapshot.parent.mkdir(exist_ok=True)
-    snapshot.write_text(json.dumps({"working": not stopping, "files": current}), encoding="utf-8")
+    files = remember(saved["files"] if saved else {}, current)
+    snapshot = {"version": VERSION, "working": not stopping, "files": files}
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(snapshot), encoding="utf-8")
 
 
 if __name__ == "__main__":

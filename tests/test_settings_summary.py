@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -157,3 +158,40 @@ def test_reports_changes_when_claude_resumes_without_a_prompt(tmp_path):
     fire("Stop", tmp_path, session)
     file.write_text("top_k: 10\n", encoding="utf-8")
     assert "top_k: 5 -> 10" in fire("Stop", tmp_path, session)
+
+
+def test_change_made_while_the_file_was_invalid_is_not_lost(tmp_path):
+    file, session = tmp_path / "rag.yaml", uuid.uuid4().hex
+    file.write_text("top_k: 5\n", encoding="utf-8")
+    fire("UserPromptSubmit", tmp_path, session)
+    file.write_text("top_k: [5\n", encoding="utf-8")
+    assert "not valid YAML" in fire("Stop", tmp_path, session)
+    assert fire("UserPromptSubmit", tmp_path, session) == ""
+    assert fire("Stop", tmp_path, session) == ""  # already reported
+    file.write_text("top_k: 50\n", encoding="utf-8")
+    message = fire("Stop", tmp_path, session)
+    assert "valid YAML again" in message
+    assert "top_k: 5 -> 50" in message
+
+
+def test_deleting_an_invalid_file(tmp_path):
+    file, session = tmp_path / "rag.yaml", uuid.uuid4().hex
+    file.write_text("top_k: 5\n", encoding="utf-8")
+    fire("UserPromptSubmit", tmp_path, session)
+    file.write_text("top_k: [5\n", encoding="utf-8")
+    fire("Stop", tmp_path, session)
+    file.unlink()
+    message = fire("Stop", tmp_path, session)
+    assert "top_k: 5 -> (removed)" in message
+    assert "again" not in message
+
+
+def test_damaged_snapshot_is_ignored(tmp_path):
+    session = uuid.uuid4().hex
+    (tmp_path / "rag.yaml").write_text("top_k: 5\n", encoding="utf-8")
+    fire("UserPromptSubmit", tmp_path, session)
+    snapshot = Path(tempfile.gettempdir(), "ragspec-hook", f"{session}.json")
+    snapshot.write_text('{"working": tr', encoding="utf-8")
+    assert fire("Stop", tmp_path, session) == ""
+    (tmp_path / "rag.yaml").write_text("top_k: 9\n", encoding="utf-8")
+    assert "top_k: 5 -> 9" in fire("Stop", tmp_path, session)

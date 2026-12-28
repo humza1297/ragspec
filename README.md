@@ -25,6 +25,7 @@ Planned commands:
 | `ragspec check` | Explains any value that isn't allowed |
 | `ragspec show` | Shows current settings, defaults and allowed values |
 | `ragspec edit` | Changes settings in the terminal |
+| `ragspec run` | Runs the RAG once with the current settings and saves its scores |
 | `ragspec experiment` | Tries several values and saves each result |
 | `ragspec compare` | Shows which experiment scored best |
 
