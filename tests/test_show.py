@@ -77,3 +77,10 @@ def test_nothing_is_cut_off_in_a_narrow_terminal(width):
     assert "…" not in output
     assert all(len(line) <= width for line in output.splitlines())
     assert "hybrid_normalize" in squeezed
+
+
+def test_a_changed_prompt_never_looks_like_the_default():
+    output = show(
+        "generation:\n  prompt: Answer the question in French. {query} {retrieved_contents}\n"
+    )
+    assert "(your own text) *" in row(output, "prompt")

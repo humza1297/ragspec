@@ -129,3 +129,38 @@ def test_a_missing_file_points_to_init(tmp_path, command):
     result = run(command, tmp_path / "rag.yaml")
     assert result.exit_code == 1
     assert "ragspec init" in result.output
+
+
+def test_init_refuses_the_name_it_needs_for_the_editor_file(tmp_path):
+    result = run("init", tmp_path / "RAG.schema.json")
+    assert result.exit_code == 1
+    assert "another name" in result.output
+    assert not list(tmp_path.iterdir())
+
+
+def test_init_never_replaces_an_editor_file_it_did_not_write(tmp_path):
+    (tmp_path / "rag.schema.json").write_text('{"mine": 1}', encoding="utf-8")
+    result = run("init", tmp_path / "rag.yaml")
+    assert result.exit_code == 1
+    assert "nothing was changed" in result.output
+    assert (tmp_path / "rag.schema.json").read_text(encoding="utf-8") == '{"mine": 1}'
+    assert not (tmp_path / "rag.yaml").exists()
+
+
+def test_init_refreshes_its_own_editor_file(tmp_path):
+    assert run("init", tmp_path / "rag.yaml").exit_code == 0
+    assert run("init", tmp_path / "second.yaml").exit_code == 0
+
+
+def test_init_says_what_it_did_when_the_editor_file_cannot_be_written(tmp_path):
+    run("init", tmp_path / "first.yaml")
+    schema = tmp_path / "rag.schema.json"
+    schema.chmod(0o444)
+    try:
+        result = run("init", tmp_path / "rag.yaml")
+    finally:
+        schema.chmod(0o644)
+    assert result.exit_code == 0
+    assert "Created" in result.output
+    assert "Couldn't write" in result.output
+    assert run("check", tmp_path / "rag.yaml").exit_code == 0

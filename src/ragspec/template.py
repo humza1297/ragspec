@@ -9,6 +9,7 @@ from ruamel.yaml.scalarstring import LiteralScalarString
 from ragspec.spec import Setting, Spec
 
 SCHEMA_FILE = "rag.schema.json"
+SCHEMA_MARK = "Written by ragspec init, which replaces this file. Don't edit it."
 
 HEADER = f"""\
 # yaml-language-server: $schema={SCHEMA_FILE}
@@ -72,7 +73,10 @@ def as_yaml(name, value):
 
 
 def json_schema(spec: Spec) -> dict:
-    """The same rules as `ragspec check`, in the form code editors understand."""
+    """The rules in the form code editors understand.
+
+    `ragspec check` is stricter: JSON Schema can't tell 5.0 from 5 or find extra {placeholders}.
+    """
     groups = {
         name: {
             "description": group.description,
@@ -84,7 +88,7 @@ def json_schema(spec: Spec) -> dict:
     }
     return {
         "$schema": "http://json-schema.org/draft-07/schema#",
-        "$comment": "Written by ragspec init, which replaces this file. Don't edit it.",
+        "$comment": SCHEMA_MARK,
         "title": "RagSpec settings",
         "type": ["object", "null"],
         "additionalProperties": False,

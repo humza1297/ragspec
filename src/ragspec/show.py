@@ -24,7 +24,10 @@ def settings_table(values: dict, spec: Spec, wide: bool = True) -> Table:
         for name, setting in group.settings.items():
             full_name = f"{group_name}.{name}"
             value = values.get(full_name, setting.default)
-            now, allowed = Text(in_short(value)), Text(setting.allowed)
+            now, default = in_short(value), in_short(setting.default)
+            if now == default and value != setting.default:
+                now = "(your own text)"  # Both were cut to the same first words.
+            now, allowed = Text(now), Text(setting.allowed)
             if value != setting.default:
                 changed = True
                 now.append(" *")
@@ -36,7 +39,7 @@ def settings_table(values: dict, spec: Spec, wide: bool = True) -> Table:
             if not used:
                 now.append(" (not used)")
                 allowed.append(f"\nonly used when {setting.condition}")
-            cells = [Text(name), now, Text(in_short(setting.default)), allowed]
+            cells = [Text(name), now, Text(default), allowed]
             table.add_row(*cells, *([Text(tries)] if wide else []), style=None if used else "dim")
     if changed:
         table.caption = Text("\n* changed from default")

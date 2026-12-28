@@ -4,14 +4,14 @@ import json
 import sys
 from importlib.metadata import version
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, NoReturn
 
 import typer
 from rich.console import Console
 
 from ragspec.show import settings_table
 from ragspec.spec import load_spec
-from ragspec.template import SCHEMA_FILE, json_schema, template
+from ragspec.template import SCHEMA_FILE, SCHEMA_MARK, json_schema, template
 from ragspec.validate import CheckResult, check_text
 
 app = typer.Typer(no_args_is_help=True, help="View, check and test the settings of a RAG project.")
@@ -35,6 +35,18 @@ def main(
             stream.reconfigure(errors="backslashreplace")
 
 
+def stop(message: str) -> NoReturn:
+    typer.echo(message, err=True)
+    raise typer.Exit(1)
+
+
+def is_our_schema(file: Path) -> bool:
+    try:
+        return SCHEMA_MARK in file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+
+
 def read_file(file: Path) -> str:
     """Read a settings file, or stop with a plain explanation."""
     try:
@@ -45,8 +57,7 @@ def read_file(file: Path) -> str:
         reason = "it isn't a UTF-8 text file."
     except OSError as error:
         reason = "it is a folder." if file.is_dir() else f"{error.strerror}."
-    typer.echo(f"Can't read {file}: {reason}", err=True)
-    raise typer.Exit(1)
+    stop(f"Can't read {file}: {reason}")
 
 
 def stop_on_errors(file: Path, result: CheckResult) -> None:
@@ -67,23 +78,31 @@ def init(
     file: Annotated[Path, typer.Argument(help="The settings file to create.")] = Path("rag.yaml"),
 ) -> None:
     """Write a settings file with every setting explained. Never replaces one you have."""
-    spec = load_spec()
+    spec, schema_file = load_spec(), file.with_name(SCHEMA_FILE)
+    if file.name.lower() == SCHEMA_FILE:
+        stop(f"{SCHEMA_FILE} is the file ragspec makes for code editors. Choose another name.")
+    if schema_file.exists() and not is_our_schema(schema_file):
+        stop(f"{schema_file} exists but wasn't made by ragspec, so nothing was changed. Rename it.")
     try:
         with file.open("x", encoding="utf-8", newline="\n") as out:
             out.write(template(spec))
-        schema = json.dumps(json_schema(spec), indent=2) + "\n"
-        file.with_name(SCHEMA_FILE).write_text(schema, encoding="utf-8", newline="\n")
     except FileExistsError:
-        typer.echo(f"{file} already exists, so nothing was changed.", err=True)
-        raise typer.Exit(1) from None
+        stop(f"{file} already exists, so nothing was changed.")
     except FileNotFoundError:
-        typer.echo(f"Can't create {file}: the folder {file.parent} doesn't exist.", err=True)
-        raise typer.Exit(1) from None
+        stop(f"Can't create {file}: the folder {file.parent} doesn't exist.")
     except OSError as error:
-        typer.echo(f"Can't create {error.filename or file}: {error.strerror}.", err=True)
-        raise typer.Exit(1) from None
+        stop(f"Can't create {file}: {error.strerror}.")
     typer.echo(f"Created {file}, with every setting explained and set to its default.")
-    typer.echo(f"Created {file.with_name(SCHEMA_FILE)}, which helps code editors explain settings.")
+    try:
+        schema = json.dumps(json_schema(spec), indent=2) + "\n"
+        schema_file.write_text(schema, encoding="utf-8", newline="\n")
+        typer.echo(f"Created {schema_file}, which helps code editors explain settings.")
+    except OSError as error:
+        typer.echo(
+            f"Couldn't write {schema_file}: {error.strerror}. It only helps code editors, "
+            f"so {file} works without it.",
+            err=True,
+        )
     typer.echo("Next: change a value, then run ragspec check or ragspec show.")
 
 

@@ -95,3 +95,17 @@ def test_the_editor_schema_explains_every_setting():
         entry = groups[group]["properties"][name]
         assert setting.description in entry["description"]
         assert entry["default"] == setting.default
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "retrieval:\n  top_k: 5.0\n",
+        "filter:\n  threshold: .nan\n",
+        "generation:\n  prompt: '{query} {retrieved_contents} {x}'\n",
+    ],
+)
+def test_check_is_stricter_than_the_editor_schema_here(text):
+    """JSON Schema can't express these rules, so only `ragspec check` catches them."""
+    assert Draft7Validator(json_schema(SPEC)).is_valid(load(text))
+    assert check_text(text, SPEC).errors
