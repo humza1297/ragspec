@@ -21,9 +21,17 @@ class CheckResult:
 def check_text(text: str, spec: Spec) -> CheckResult:
     try:
         data = YAML(typ="safe", pure=True).load(text)
-    except (YAMLError, ValueError, RecursionError) as error:
-        return CheckResult(errors=[explain_yaml_error(error)])
-    return check_data(data, spec)
+    except (YAMLError, ValueError, KeyError, TypeError, RecursionError) as error:
+        result = CheckResult(errors=[explain_yaml_error(error)])
+    else:
+        result = check_data(data, spec)
+    result.errors = [printable(error) for error in result.errors]
+    return result
+
+
+def printable(text):
+    """Escape control characters, so text from a file can't change the terminal."""
+    return "".join(char if char.isprintable() else repr(char)[1:-1] for char in text)
 
 
 def explain_yaml_error(error):
@@ -39,8 +47,8 @@ def explain_yaml_error(error):
     if tag := re.search(r"for the tag '(.+)'", problem):
         return f"{line} tags such as {tag[1]} aren't allowed. Remove it."
     return (
-        f"{line} there is a typing mistake here or just above, such as wrong indentation "
-        f"or a missing quote or bracket. (YAML says: {problem})"
+        f"{line} there is a typing mistake here or just above, such as wrong indentation, "
+        f"no space after a colon, or a missing quote or bracket. (YAML says: {problem})"
     )
 
 
@@ -52,15 +60,17 @@ def check_data(data, spec: Spec) -> CheckResult:
         result.errors.append(f"The file must contain groups of settings, but got {describe(data)}.")
         return result
 
-    values = {}
+    values, misnamed = {}, False
     for group_name, content in data.items():
         if group_name not in spec.groups:
             result.errors.append(unknown_group(group_name, spec))
+            misnamed = True
         elif isinstance(content, dict):
             values |= {(group_name, name): value for name, value in content.items()}
         elif content is not None:
+            hint = " Put a space after each colon." if ":" in str(content)[:200] else ""
             result.errors.append(
-                f"{group_name} must be a group of settings, but got {describe(content)}."
+                f"{group_name} must be a group of settings, but got {describe(content)}.{hint}"
             )
 
     settings = spec.settings
@@ -69,11 +79,15 @@ def check_data(data, spec: Spec) -> CheckResult:
         full_name = f"{group_name}.{name}"
         if name not in spec.groups[group_name].settings:
             result.errors.append(unknown_setting(group_name, name, spec))
+            misnamed = True
             continue
         known[full_name] = value
         if problem := settings[full_name].problem(value):
             wrong.add(full_name)
             result.errors.append(f"{full_name} {problem}")
+
+    if misnamed:
+        return result  # The misspelled name may be the one that decides what is used.
 
     for full_name, value in known.items():
         setting = settings[full_name]

@@ -1,5 +1,6 @@
 """The ragspec command."""
 
+import sys
 from importlib.metadata import version
 from pathlib import Path
 from typing import Annotated
@@ -24,7 +25,10 @@ def main(
         False, "--version", callback=print_version, is_eager=True, help="Show the version."
     ),
 ) -> None:
-    pass
+    # Windows can't write every letter to a file or pipe. Show those as codes, don't crash.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
 
 
 def read_file(file: Path) -> str:
@@ -45,7 +49,7 @@ def read_file(file: Path) -> str:
 def check(
     file: Annotated[Path, typer.Argument(help="The settings file to check.")] = Path("rag.yaml"),
 ) -> None:
-    """Explain any setting that isn't allowed."""
+    """Explain any setting that isn't allowed. Doesn't look up model names in Ollama."""
     result = check_text(read_file(file), load_spec())
     if result.errors:
         count = len(result.errors)

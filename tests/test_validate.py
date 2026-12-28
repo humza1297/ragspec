@@ -264,3 +264,43 @@ def test_no_guess_about_unused_settings_when_the_method_is_wrong():
 
 def test_unused_setting_with_a_bad_value_is_still_an_error():
     assert len(errors("retrieval:\n  method: bm25\n  hybrid_weight: 7\n")) == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "retrieval:\n  methd: hybrid_cc\n  hybrid_weight: 0.7\n",
+        "retreival:\n  method: hybrid_cc\nretrieval:\n  hybrid_weight: 0.7\n",
+    ],
+)
+def test_no_guess_about_unused_settings_when_a_name_is_wrong(text):
+    result = check_text(text, SPEC)
+    assert len(result.errors) == 1
+    assert result.notes == []
+
+
+@pytest.mark.parametrize("value", ['"500"', '"2.5"'])
+def test_removing_quotes_is_only_suggested_when_it_would_help(value):
+    assert "quotes" not in one("retrieval.top_k", value)[0]
+
+
+@pytest.mark.parametrize(
+    "text", ["retrieval:\n  top_k:5\n", "retrieval:\n  top_k:5\n  method: dense\n"]
+)
+def test_missing_space_after_a_colon(text):
+    (error,) = errors(text)
+    assert "space after" in error
+
+
+@pytest.mark.parametrize(
+    "value", ["!!bool abc", "{[[a]]: 1}", "0x" + "f" * 5000, "!!python/object/apply:os.getcwd []"]
+)
+def test_odd_yaml_is_explained_not_a_crash(value):
+    (error,) = one("retrieval.top_k", value)
+    assert len(error) < 300
+
+
+def test_control_characters_are_not_sent_to_the_terminal():
+    for text in ('retrieval:\n  method: "\\e[31m\\n"\n', '"\\e[31m": 1\n'):
+        (error,) = errors(text)
+        assert error.isprintable()

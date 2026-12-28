@@ -46,7 +46,7 @@ groups:
         type: choice
         choices:
           porter_stemmer: treats English word forms such as "run" and "running" as the same
-          space: splits at spaces and keeps words exactly as written
+          space: splits at spaces, so "run" and "running" are different words
           gpt2: splits text into the word pieces used by GPT-2
         default: porter_stemmer
         used_when:
@@ -104,7 +104,8 @@ groups:
         used_when:
           filter.method: [similarity_threshold]
       percentile:
-        description: Share of passages to keep. 0.6 keeps the best 60%.
+        description: >-
+          Share of passages to keep, rounded down. 0.6 keeps the best 3 of 5, and 1 of 3.
         type: number
         above: 0
         max: 1

@@ -34,15 +34,19 @@ def describe(value):
         return str(value).lower()
     if isinstance(value, str):
         return f'"{value}"' if len(value) <= 60 else f'"{value[:57]}..."'
+    if isinstance(value, int) and value.bit_length() > 200:
+        return "a very long number"
     return "nothing" if value is None else str(value)
 
 
-def is_number(text):
-    try:
-        float(text)
-    except ValueError:
-        return False
-    return True
+def as_number(text):
+    """The number a quoted value stands for, or None."""
+    for kind in (int, float):
+        try:
+            return kind(text)
+        except ValueError:
+            pass
+    return None
 
 
 class Setting(BaseModel):
@@ -125,7 +129,7 @@ class Setting(BaseModel):
         if isinstance(value, str):
             if self.type == "choice" and (guess := closest(value, self.choices)):
                 return f"{got} Did you mean {guess}?"
-            if self.type in ("number", "whole number") and is_number(value):
+            if self.type in ("number", "whole number") and self._number_fits(as_number(value)):
                 return f"the text {got} Remove the quotes."
         return got
 
