@@ -6,6 +6,7 @@ One YAML file per RAG project, where every setting shows its purpose, allowed va
 
 - `uv sync`: install (add `--extra autorag` to run RAG trials)
 - `uv run pytest -n 4`: run the tests
+- `uv run --extra autorag pytest -m autorag -s`: run one real AutoRAG trial (about a minute; needs Ollama)
 - `uv run ruff check . && uv run ruff format .`: lint and format
 - `uv run ragspec --help`: the tool itself
 
