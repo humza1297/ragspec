@@ -293,7 +293,15 @@ def test_missing_space_after_a_colon(text):
 
 
 @pytest.mark.parametrize(
-    "value", ["!!bool abc", "{[[a]]: 1}", "0x" + "f" * 5000, "!!python/object/apply:os.getcwd []"]
+    "value",
+    [
+        "!!int ''",
+        "!!float ''",
+        "!!bool abc",
+        "{[[a]]: 1}",
+        "0x" + "f" * 5000,
+        "!!python/object/apply:os.getcwd []",
+    ],
 )
 def test_odd_yaml_is_explained_not_a_crash(value):
     (error,) = one("retrieval.top_k", value)
@@ -304,3 +312,35 @@ def test_control_characters_are_not_sent_to_the_terminal():
     for text in ('retrieval:\n  method: "\\e[31m\\n"\n', '"\\e[31m": 1\n'):
         (error,) = errors(text)
         assert error.isprintable()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "retrieval: 0x" + "f" * 5000,
+        "retrieval: [0x" + "f" * 5000 + "]",
+        "0x" + "f" * 5000 + ": 1",
+        "[0x" + "f" * 5000 + "]: 1",
+        "retrieval:\n  0x" + "f" * 5000 + ": 1",
+    ],
+)
+def test_huge_numbers_anywhere_are_explained(text):
+    (error,) = errors(text)
+    assert len(error) < 300
+
+
+def test_group_written_as_a_list():
+    assert errors("retrieval:\n  - top_k: 5\n") == [
+        (
+            "retrieval must be a group of settings, but got a list. "
+            "Remove the dash before each setting."
+        )
+    ]
+
+
+def test_no_guess_about_unused_settings_when_a_group_is_broken():
+    result = check_text(
+        "retrieval:\n  embedding_model: bge-m3\nfilter: similarity_threshold\n", SPEC
+    )
+    assert len(result.errors) == 1
+    assert result.notes == []

@@ -85,6 +85,10 @@ def compare(before, after):
     for file in sorted(before.keys() | after.keys()):
         saved = before.get(file, {"settings": {}, "valid": True})
         old, new = saved["settings"], after.get(file, {})
+        if old is None:  # it was never valid, so there is nothing to compare with
+            if new:
+                lines += [file, "  valid YAML again"]
+            continue
         if new is None:
             if saved["valid"]:
                 lines += [file, "  not valid YAML"]
@@ -99,12 +103,15 @@ def compare(before, after):
     return lines
 
 
-def remember(before, current):
-    """What to save: for an invalid file, keep its last valid settings."""
+def remember(before, current, is_new):
+    """What to save: for an invalid file, keep its last valid settings.
+
+    Without any, that is {} for a file Claude just made, or None if it was already there.
+    """
     files = {}
     for file, settings in current.items():
         if settings is None:
-            last_valid = before.get(file, {"settings": {}})["settings"]
+            last_valid = before.get(file, {"settings": {} if is_new else None})["settings"]
             files[file] = {"settings": last_valid, "valid": False}
         else:
             files[file] = {"settings": settings, "valid": True}
@@ -136,7 +143,7 @@ def main():
         changes = compare(saved["files"], current)
         if changes:
             print(json.dumps({"systemMessage": "\n".join(["RAG settings changed:", *changes])}))
-    files = remember(saved["files"] if saved else {}, current)
+    files = remember(saved["files"] if saved else {}, current, is_new=bool(saved) and stopping)
     snapshot = {"version": VERSION, "working": not stopping, "files": files}
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps(snapshot), encoding="utf-8")

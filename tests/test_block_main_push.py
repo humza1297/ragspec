@@ -335,3 +335,80 @@ def test_abbrev_ref_substitution(repos):
     command = "git push -u origin $(git rev-parse --abbrev-ref HEAD)"
     assert run_hook(command, repos["feature"]) == "allow"
     assert run_hook(command, repos["main"]) == "deny"
+
+
+def test_each_git_directory_option_builds_on_the_one_before(repos):
+    main, feature = repos["main"].as_posix(), repos["feature"].as_posix()
+    assert run_hook(f'git -C "{main}" -C . push', feature) == "deny"
+    assert run_hook(f'git -C "{feature}" -C . push', main) == "allow"
+
+
+def test_push_with_another_git_directory(repos):
+    git_dir = f"{repos['main'].as_posix()}/.git"
+    for option in (f"--git-dir='{git_dir}'", f"--git-dir '{git_dir}'"):
+        assert run_hook(f"git {option} push", repos["feature"]) == "deny"
+        assert run_hook(f"git {option} log --grep push", repos["feature"]) == "allow"
+
+
+def test_branch_created_in_another_repo_does_not_count(repos):
+    main = repos["main"].as_posix()
+    command = f'git branch t2; git -C "{main}" checkout t2; git -C "{main}" push -u origin HEAD'
+    assert run_hook(command, repos["feature"]) == "deny"
+
+
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+def test_popd_only_undoes_pushd(tool, repos):
+    main, feature = repos["main"].as_posix(), repos["feature"].as_posix()
+    assert run_hook(f"cd '{main}'; popd; git push", feature, tool) == "deny"
+    assert run_hook(f"pushd '{main}'; cd '{feature}'; popd; git push", main, tool) == "deny"
+    assert run_hook(f"pushd '{main}'; cd .; popd; git push", feature, tool) == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd DIR | cat; git push",
+        "cd DIR |& cat; git push",
+        "cd DIR |\ncat\ngit push",
+        "echo x | cd DIR; git push",
+        "echo x |\ncd DIR\ngit push",
+        "cd DIR & git push",
+        "cd DIR && echo x & git push",
+        "cd DIR &&\necho x & git push",
+        "{ cd DIR; echo x; } | cat; git push",
+        "(echo x; cd DIR) | cat; git push",
+        "if true; then cd DIR; fi | cat; git push",
+        "for i in 1; do cd DIR; done & git push",
+        "case x in x) cd DIR;; esac | cat; git push",
+    ],
+)
+def test_directory_change_in_a_pipeline_or_the_background_does_not_last(command, repos):
+    main, feature = (f"'{repos[name].as_posix()}'" for name in ("main", "feature"))
+    assert run_hook(command.replace("DIR", feature), repos["main"]) == "deny"
+    assert run_hook(command.replace("DIR", main), repos["feature"]) == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd DIR && echo x | tail -5; git push",
+        "cd DIR && echo x | tail -5 && git push",
+        "cd DIR; echo x & git push",
+        "cd DIR || exit; git push",
+        "cd DIR &> /dev/null; git push",
+        "cd DIR > /dev/null 2>&1 && git push",
+        "if true; then cd DIR; fi; git push",
+        "cd DIR && git push 2>&1 | tail -5",
+        'cmd /c "cd DIR & git push"',
+        'cmd /c "(cd DIR) & git push"',
+    ],
+)
+def test_directory_change_beside_a_pipeline_lasts(command, repos):
+    main, feature = (f"'{repos[name].as_posix()}'" for name in ("main", "feature"))
+    assert run_hook(command.replace("DIR", main), repos["feature"]) == "deny"
+    assert run_hook(command.replace("DIR", feature), repos["main"]) == "allow"
+
+
+def test_powershell_pipeline_keeps_the_directory(repos):
+    command = f"cd '{repos['main']}' | Out-Null; git push"
+    assert run_hook(command, repos["feature"], "PowerShell") == "deny"

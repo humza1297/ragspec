@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 
 from ruamel.yaml import YAML
 from ruamel.yaml.constructor import DuplicateKeyError
-from ruamel.yaml.error import MarkedYAMLError, YAMLError
+from ruamel.yaml.error import MarkedYAMLError
 
 from ragspec.spec import Spec, closest, describe, in_words
 
@@ -21,7 +21,7 @@ class CheckResult:
 def check_text(text: str, spec: Spec) -> CheckResult:
     try:
         data = YAML(typ="safe", pure=True).load(text)
-    except (YAMLError, ValueError, KeyError, TypeError, RecursionError) as error:
+    except Exception as error:  # noqa: BLE001 - ruamel raises many kinds for odd values
         result = CheckResult(errors=[explain_yaml_error(error)])
     else:
         result = check_data(data, spec)
@@ -60,15 +60,22 @@ def check_data(data, spec: Spec) -> CheckResult:
         result.errors.append(f"The file must contain groups of settings, but got {describe(data)}.")
         return result
 
-    values, misnamed = {}, False
-    for group_name, content in data.items():
+    values, unsure = {}, False
+    for group_name, content in with_text_names(data).items():
         if group_name not in spec.groups:
             result.errors.append(unknown_group(group_name, spec))
-            misnamed = True
+            unsure = True
         elif isinstance(content, dict):
-            values |= {(group_name, name): value for name, value in content.items()}
+            values |= {
+                (group_name, name): value for name, value in with_text_names(content).items()
+            }
         elif content is not None:
-            hint = " Put a space after each colon." if ":" in str(content)[:200] else ""
+            hint = ""
+            if isinstance(content, str) and ":" in content:
+                hint = " Put a space after each colon."
+            elif isinstance(content, list) and any(isinstance(item, dict) for item in content):
+                hint = " Remove the dash before each setting."
+            unsure = True
             result.errors.append(
                 f"{group_name} must be a group of settings, but got {describe(content)}.{hint}"
             )
@@ -79,15 +86,15 @@ def check_data(data, spec: Spec) -> CheckResult:
         full_name = f"{group_name}.{name}"
         if name not in spec.groups[group_name].settings:
             result.errors.append(unknown_setting(group_name, name, spec))
-            misnamed = True
+            unsure = True
             continue
         known[full_name] = value
         if problem := settings[full_name].problem(value):
             wrong.add(full_name)
             result.errors.append(f"{full_name} {problem}")
 
-    if misnamed:
-        return result  # The misspelled name may be the one that decides what is used.
+    if unsure:
+        return result  # What is misspelled or broken may be what decides which settings are used.
 
     for full_name, value in known.items():
         setting = settings[full_name]
@@ -104,6 +111,13 @@ def check_data(data, spec: Spec) -> CheckResult:
                 f"It is only used when {', or '.join(conditions)}."
             )
     return result
+
+
+def with_text_names(group):
+    """YAML allows numbers and lists as names. Turn those into text that is safe to show."""
+    return {
+        name if isinstance(name, str) else describe(name): value for name, value in group.items()
+    }
 
 
 def groups_with(name, spec):

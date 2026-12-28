@@ -36,7 +36,12 @@ def describe(value):
         return f'"{value}"' if len(value) <= 60 else f'"{value[:57]}..."'
     if isinstance(value, int) and value.bit_length() > 200:
         return "a very long number"
-    return "nothing" if value is None else str(value)
+    if value is None:
+        return "nothing"
+    try:
+        return str(value)
+    except ValueError:  # such as a list used as a name, with a huge number inside
+        return "a very long value"
 
 
 def as_number(text):
