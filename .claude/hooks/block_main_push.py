@@ -50,12 +50,17 @@ WRAPPERS = {
 POWERSHELLS = {"pwsh", "powershell"}
 SHELLS = {"bash", "sh", "zsh", "cmd"} | POWERSHELLS
 EVALUATORS = {"eval", "iex", "invoke-expression"}
-CHANGE_DIRECTORY = {"cd", "chdir", "sl", "set-location", "pushd", "push-location"}
+PUSH_DIRECTORY = {"pushd", "push-location"}
+CHANGE_DIRECTORY = {"cd", "chdir", "sl", "set-location"} | PUSH_DIRECTORY
 GIT_OPTIONS_WITH_VALUE = {"-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 PUSH_OPTIONS_WITH_VALUE = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
 UNKNOWN = ""
 UNKNOWN_DIRECTORY = "/unknown-directory"
 ENTER_SUBSHELL, LEAVE_SUBSHELL = ["("], [")"]
+# Bash words that open and close a block, and words that can come before an opening one.
+OPENERS = {"if", "while", "until", "for", "select", "case"}
+CLOSERS = {"fi", "done", "esac"}
+BEFORE_OPENERS = {"then", "do", "else", "!", "time"}
 REPO_ROOT = "$(git rev-parse --show-toplevel)"
 CURRENT_BRANCH = {
     "HEAD",
@@ -95,15 +100,91 @@ def closing_paren(text, start, escape):
     raise ValueError("unclosed $(")
 
 
-def split_commands(text, powershell):
+class Block:
+    """Where the current list and pipeline start inside (...), {...} or if...fi."""
+
+    def __init__(self, kind, start):
+        self.kind = kind
+        self.list_start = self.pipe_start = start
+        self.piped = False
+        self.operator_at = None  # a newline straight after |, && or || changes nothing
+
+
+class Structure:
+    """Marks the parts of a command that run in a subshell, where cd doesn't last.
+
+    Those are (...), each side of a pipe, and anything sent to the background with &.
+    PowerShell has none of these, and cmd only has the pipe.
+    """
+
+    def __init__(self, commands, shell):
+        self.commands, self.shell = commands, shell
+        self.blocks = [Block("", 0)]
+
+    def wrap(self, start):
+        if self.shell != "powershell" and len(self.commands) > start:
+            self.commands[start:] = [ENTER_SUBSHELL, *self.commands[start:], LEAVE_SUBSHELL]
+
+    def end_pipeline(self):
+        block = self.blocks[-1]
+        if block.piped:
+            self.wrap(block.pipe_start)
+        block.piped = False
+
+    def operator(self, symbol):
+        block = self.blocks[-1]
+        if symbol == "\n" and block.operator_at == len(self.commands):
+            return
+        if symbol == "|":
+            self.wrap(block.pipe_start)
+            block.piped = True
+        else:
+            self.end_pipeline()
+            if symbol == "&" and self.shell == "bash":
+                self.wrap(block.list_start)
+        block.pipe_start = len(self.commands)
+        if symbol in {"|", "&&", "||"}:
+            block.operator_at = len(self.commands)
+        else:
+            block.list_start, block.operator_at = len(self.commands), None
+
+    def open(self, kind):
+        if kind == "(" and self.shell == "bash":
+            self.commands.append(ENTER_SUBSHELL)
+        self.blocks.append(Block(kind, len(self.commands)))
+
+    def close(self, kind):
+        if self.blocks[-1].kind != kind:
+            return  # such as the ) in `case x in a)`
+        self.end_pipeline()
+        self.blocks.pop()
+        if kind == "(" and self.shell == "bash":
+            self.commands.append(LEAVE_SUBSHELL)
+
+    def add(self, words):
+        """Add one command, noticing `if`, `for`, `fi` and so on at its start."""
+        if self.shell == "bash":
+            for word in words:
+                if word in OPENERS:
+                    self.open(word)
+                elif word not in BEFORE_OPENERS:
+                    break
+        self.commands.append(words)
+        if self.shell == "bash" and words[0] in CLOSERS and self.blocks[-1].kind in OPENERS:
+            self.close(self.blocks[-1].kind)
+
+
+def split_commands(text, shell):
     """Return each simple command as a list of words, in order.
 
     Handles quotes, escapes, comments, redirections, line continuations and
     commands inside "$(...)". Raises ValueError if a quote is never closed.
     """
+    powershell = shell == "powershell"
     escape = "`" if powershell else "\\"
     commands, words, word = [], [], None  # word is None between words
     skip_word = False  # the next word is a redirection target
+    structure = Structure(commands, shell)
     i = 0
 
     def substitution(start):
@@ -115,7 +196,7 @@ def split_commands(text, powershell):
             return text[start : end + 1], end + 1
         else:
             begin, end = start + 2, closing_paren(text, start + 2, escape)
-        inner = split_commands(text[begin:end], powershell)
+        inner = split_commands(text[begin:end], shell)
         commands.extend(inner if powershell else [ENTER_SUBSHELL, *inner, LEAVE_SUBSHELL])
         return f"$({text[begin:end].strip()})", end + 1
 
@@ -132,7 +213,7 @@ def split_commands(text, powershell):
         end_word()
         skip_word = False
         if words:
-            commands.append(words)
+            structure.add(words)
         words = []
 
     while i < len(text):
@@ -190,13 +271,25 @@ def split_commands(text, powershell):
             while text[i : i + 1] in {">", "<", "&", "|"}:
                 i += 1
             skip_word = True
+        elif char == "&" and following == ">" and shell == "bash":
+            end_word()  # &> sends all output to a file; it isn't the background &
         elif char in ";&|()<>\n" or (char in "{}" and "{" not in (word or "")):
             end_command()
-            if char in "()" and not powershell:
-                commands.append(ENTER_SUBSHELL if char == "(" else LEAVE_SUBSHELL)
+            if char in "({":
+                structure.open(char)
+            elif char in ")}":
+                structure.close("(" if char == ")" else "{")
+            elif char in "&|" and following == char:
+                structure.operator(char * 2)
+                i += 1
+            elif char in ";&|\n":
+                structure.operator(char)
+                if char == "|" and following == "&":
+                    i += 1
         else:
             word = (word or "") + char
     end_command()
+    structure.end_pipeline()
     return commands
 
 
@@ -269,12 +362,12 @@ class Checker:
         self.previous = []  # for popd
         self.outer = []  # directories to return to when a (subshell) ends
         self.branches = {}  # repo -> branch the command itself switched to
-        self.created = set()  # branches made with `git branch <name>`
+        self.created = set()  # (repo, branch) made with `git branch <name>`
 
     def repo(self, path):
         return git_output(path, "rev-parse", "--show-toplevel") or path
 
-    def resolve(self, path):
+    def resolve(self, path, base):
         """Turn a directory as written in the command into a real path."""
         if path == "-":
             return self.last or UNKNOWN_DIRECTORY
@@ -283,45 +376,48 @@ class Checker:
         home = re.match(r"^(~|\$HOME|\$\{HOME\}|\$env:USERPROFILE)(?=[\\/]|$)", path)
         if home:
             return os.path.expanduser("~") + path[home.end() :]
-        return join(self.cwd, path)
+        return join(base, path)
 
-    def check(self, command, powershell):
-        for words in split_commands(strip_text_blocks(command), powershell):
+    def check(self, command, shell):
+        for words in split_commands(strip_text_blocks(command), shell):
             if words is ENTER_SUBSHELL:
                 self.outer.append((self.cwd, self.last, list(self.previous)))
             elif words is LEAVE_SUBSHELL:
                 if self.outer:
                     self.cwd, self.last, self.previous = self.outer.pop()
             else:
-                self.check_words(find_program(words), powershell)
+                self.check_words(find_program(words), shell)
 
-    def check_words(self, words, powershell):
+    def check_words(self, words, shell):
         if not words:
             return
         name, args = program(words[0]), words[1:]
         if name in CHANGE_DIRECTORY:
             paths = [a for a in args if not a.startswith("-") or a == "-"]
-            target = self.resolve(paths[0] if paths else "~")
-            self.previous.append(self.cwd)
+            target = self.resolve(paths[0] if paths else "~", self.cwd)
+            if name in PUSH_DIRECTORY:
+                self.previous.append(self.cwd)
             self.cwd, self.last = target, self.cwd
         elif name in {"popd", "pop-location"}:
             self.last = self.cwd
             self.cwd = self.previous.pop() if self.previous else UNKNOWN_DIRECTORY
         elif name in EVALUATORS:
-            self.check(" ".join(args), powershell)
+            self.check(" ".join(args), shell)
         elif name in SHELLS:
             before = self.cwd, self.last, list(self.previous)
-            self.check(shell_script(name, args), name in POWERSHELLS)
+            inner = "powershell" if name in POWERSHELLS else "cmd" if name == "cmd" else "bash"
+            self.check(shell_script(name, args), inner)
             self.cwd, self.last, self.previous = before
         elif name == "git":
             self.check_git(args)
 
     def check_git(self, args):
-        path = self.cwd
+        path, other_repo = self.cwd, False
         while args and args[0].startswith("-"):
             if args[0] == "-C" and len(args) > 1:
-                path, args = self.resolve(args[1]), args[2:]
+                path, args = self.resolve(args[1], path), args[2:]
             else:
+                other_repo |= args[0].split("=")[0] == "--git-dir"
                 args = args[2 if args[0] in GIT_OPTIONS_WITH_VALUE else 1 :]
         if not args:
             return
@@ -336,15 +432,19 @@ class Checker:
         elif action == "branch" and names and {"-m", "-M", "--move"} & set(args):
             self.branches[self.repo(path)] = names[-1]
         elif action == "branch" and names and len(names) == len(args):
-            self.created.add(names[0])
+            self.created.add((self.repo(path), names[0]))
         elif action == "push":
+            if other_repo:
+                raise Blocked("I can't tell which branch --git-dir uses; use git -C instead")
             self.check_push(path, args)
 
     def is_branch(self, path, name):
         """Tell `git checkout topic` from `git checkout README.md`."""
         refs = (f"refs/heads/{name}", f"refs/remotes/origin/{name}")
-        return name in PROTECTED | self.created or any(
-            git_output(path, "rev-parse", "--verify", "--quiet", ref) for ref in refs
+        return (
+            name in PROTECTED
+            or (self.repo(path), name) in self.created
+            or any(git_output(path, "rev-parse", "--verify", "--quiet", ref) for ref in refs)
         )
 
     def check_push(self, path, args):
@@ -388,7 +488,7 @@ def reason_to_block(payload):
         return None
     try:
         checker = Checker(payload.get("cwd") or ".")
-        checker.check(command, payload.get("tool_name") == "PowerShell")
+        checker.check(command, "powershell" if payload.get("tool_name") == "PowerShell" else "bash")
     except Blocked as error:
         return REASON.format(why=error)
     except ValueError:  # unbalanced quotes

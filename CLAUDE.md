@@ -2,6 +2,12 @@
 
 One YAML file per RAG project, where every setting shows its purpose, allowed values and default. People, including beginners, use it to see what a RAG is doing, change it safely and compare experiments. The first supported framework is AutoRAG 0.3.x (its Python "legacy" version), with local Ollama models.
 
+## Handoff between sessions
+
+- At the start of a session, read `HANDOFF.md` if it exists. It says what was asked for, what is done, what isn't, and why. Check it against `git log` and the open pull requests, which may be newer.
+- When the user asks for the handoff to be updated, rewrite it to match the current state: what they asked for, what was done, what was not done and why, and changes to the plan. Write it for a model that knows nothing about the project.
+- It stays on the user's computer (ignored through `.git/info/exclude`) because the repo is public. Don't commit it.
+
 ## Commands
 
 - `uv sync`: install (add `--extra autorag` to run RAG trials)

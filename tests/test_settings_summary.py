@@ -195,3 +195,18 @@ def test_damaged_snapshot_is_ignored(tmp_path):
     assert fire("Stop", tmp_path, session) == ""
     (tmp_path / "rag.yaml").write_text("top_k: 9\n", encoding="utf-8")
     assert "top_k: 5 -> 9" in fire("Stop", tmp_path, session)
+
+
+def test_fixing_a_file_that_was_never_seen_valid(tmp_path):
+    message = changed(tmp_path, "top_k: [5\nmethod: bm25\n", "top_k: [5]\nmethod: bm25\n")
+    assert "valid YAML again" in message
+    assert "top_k" not in message
+
+
+def test_new_file_that_was_invalid_at_first(tmp_path):
+    file, session = tmp_path / "rag.yaml", uuid.uuid4().hex
+    fire("UserPromptSubmit", tmp_path, session)
+    file.write_text("top_k: [5\n", encoding="utf-8")
+    fire("Stop", tmp_path, session)
+    file.write_text("top_k: 5\n", encoding="utf-8")
+    assert "top_k: (not set) -> 5" in fire("Stop", tmp_path, session)
