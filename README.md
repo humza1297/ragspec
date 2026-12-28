@@ -39,3 +39,7 @@ You need [uv](https://docs.astral.sh/uv/), which installs the right Python versi
 uv sync
 uv run pytest -n 4
 ```
+
+## License
+
+[Apache License 2.0](LICENSE)
