@@ -1,0 +1,173 @@
+# Every setting RagSpec knows for AutoRAG 0.3.x, described once.
+# The checks, the template and the terminal views all read this file.
+#
+# type       choice | whole number | number | text
+# choices    (choice) each allowed value and what it means
+# min, max   (numbers) the lowest and highest allowed value; `above` replaces min when the
+#            limit itself is not allowed
+# accepts    (text) what to write, in words
+# contains   (text) placeholders the text must have, with no others
+# try        suggestions for learners, not a limit
+# used_when  the setting matters when ANY of these settings has one of the listed values
+
+groups:
+  retrieval:
+    description: How passages are found for each question.
+    settings:
+      method:
+        description: How to search for passages.
+        type: choice
+        choices:
+          bm25: matches keywords
+          dense: matches meaning, using the embedding model
+          hybrid_rrf: does both and merges them by rank
+          hybrid_cc: does both and merges them by weighted score
+        default: bm25
+      top_k:
+        description: >-
+          Number of passages given to the model. More passages are likelier to include the
+          answer, but add unrelated text.
+        type: whole number
+        min: 1
+        max: 50
+        default: 5
+        try: [3, 5, 10]
+      embedding_model:
+        description: The model that turns text into numbers so meanings can be compared.
+        type: text
+        accepts: the name of an embedding model installed in Ollama
+        default: nomic-embed-text
+        try: [nomic-embed-text, bge-m3]
+        used_when:
+          retrieval.method: [dense, hybrid_rrf, hybrid_cc]
+          filter.method: [similarity_threshold]
+      bm25_tokenizer:
+        description: How keyword search splits text into words.
+        type: choice
+        choices:
+          porter_stemmer: treats English word forms such as "run" and "running" as the same
+          space: splits at spaces and keeps words exactly as written
+          gpt2: splits text into the word pieces used by GPT-2
+        default: porter_stemmer
+        used_when:
+          retrieval.method: [bm25, hybrid_rrf, hybrid_cc]
+      rrf_k:
+        description: >-
+          How evenly ranks count when merging. A low number favours the top results of each
+          search; a high number treats ranks more equally.
+        type: whole number
+        min: 1
+        max: 1000
+        default: 60
+        try: [10, 60, 100]
+        used_when:
+          retrieval.method: [hybrid_rrf]
+      hybrid_weight:
+        description: Balance between the two searches. 0 is all keyword, 1 is all meaning.
+        type: number
+        min: 0
+        max: 1
+        default: 0.5
+        try: [0.3, 0.5, 0.7]
+        used_when:
+          retrieval.method: [hybrid_cc]
+      hybrid_normalize:
+        description: How the two searches' scores are put on the same scale before merging.
+        type: choice
+        choices:
+          mm: scales between the lowest and highest score found
+          tmm: like mm, but starts from the lowest score possible
+          z: measures distance from the average score
+          dbsf: scales by the average and spread, so extreme scores matter less
+        default: mm
+        used_when:
+          retrieval.method: [hybrid_cc]
+
+  filter:
+    description: Drops weak passages after the search. At least one passage is always kept.
+    settings:
+      method:
+        description: How to decide which passages to drop.
+        type: choice
+        choices:
+          none: keeps every passage
+          similarity_threshold: drops passages less similar to the question than `threshold`
+          percentile: keeps only the best-scoring share of passages, set by `percentile`
+        default: none
+      threshold:
+        description: Lowest similarity to the question that a passage needs to be kept.
+        type: number
+        min: 0
+        max: 1
+        default: 0.5
+        try: [0.4, 0.5, 0.7]
+        used_when:
+          filter.method: [similarity_threshold]
+      percentile:
+        description: Share of passages to keep. 0.6 keeps the best 60%.
+        type: number
+        above: 0
+        max: 1
+        default: 0.6
+        try: [0.4, 0.6, 0.8]
+        used_when:
+          filter.method: [percentile]
+
+  generation:
+    description: How the answer is written from the passages.
+    settings:
+      model:
+        description: The model that writes the answer.
+        type: text
+        accepts: the name of a chat model installed in Ollama
+        default: qwen3:4b-instruct
+      temperature:
+        description: >-
+          How varied the wording is. 0 gives nearly the same answer every time, which is best
+          for comparing experiments.
+        type: number
+        min: 0
+        max: 2
+        default: 0
+        try: [0, 0.3, 0.7]
+      max_tokens:
+        description: >-
+          Longest answer allowed, in tokens (pieces of words). Longer answers are cut off.
+        type: whole number
+        min: 1
+        max: 8192
+        default: 256
+        try: [128, 256, 512]
+      prompt:
+        description: >-
+          The instructions sent to the model. {query} becomes the question and
+          {retrieved_contents} becomes the passages.
+        type: text
+        contains: [query, retrieved_contents]
+        default: |
+          Answer the question using only the passages below. If they don't contain the answer, say so.
+
+          Passages:
+          {retrieved_contents}
+
+          Question: {query}
+
+  targets:
+    description: The scores you are aiming for. They don't change how the RAG works.
+    settings:
+      min_recall:
+        description: >-
+          Goal for recall, the share of the correct passages that were found. 0 means no goal.
+        type: number
+        min: 0
+        max: 1
+        default: 0
+        try: [0.8, 0.9]
+      min_precision:
+        description: >-
+          Goal for precision, the share of the found passages that were correct. 0 means no goal.
+        type: number
+        min: 0
+        max: 1
+        default: 0
+        try: [0.2, 0.5]

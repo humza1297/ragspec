@@ -2,7 +2,7 @@
 
 **One readable YAML file for the settings of a RAG project.** Every setting shows what it does, what values are allowed and what the default is, so you can see what your RAG is doing and change it safely.
 
-> **Status: early development.** The project is being set up and the commands below don't work yet.
+> **Status: early development.** Only `ragspec check` works so far; the other commands are planned.
 
 ## The idea
 
@@ -17,7 +17,7 @@ retrieval:
   top_k: 5
 ```
 
-Planned commands:
+Commands:
 
 | Command | What it does |
 |---|---|
