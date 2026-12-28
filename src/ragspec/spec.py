@@ -100,6 +100,11 @@ class Setting(BaseModel):
             return f"a {self.type} above {self.above:g}, up to {self.max:g}"
         return f"a {self.type} from {self.min:g} to {self.max:g}"
 
+    @property
+    def condition(self) -> str:
+        """When the setting matters, such as 'retrieval.method is dense or hybrid_rrf'."""
+        return ", or ".join(f"{name} is {in_words(v)}" for name, v in self.used_when.items())
+
     def problem(self, value) -> str | None:
         """Why a value isn't allowed, worded to follow the setting's name. None if it is fine."""
         if value is None:
@@ -176,6 +181,14 @@ class Spec(BaseModel):
             for group_name, group in self.groups.items()
             for name, setting in group.settings.items()
         }
+
+    def is_used(self, full_name: str, values: dict[str, Any]) -> bool:
+        """Whether a setting has any effect. Settings missing from `values` use their default."""
+        used_when = self.settings[full_name].used_when
+        return not used_when or any(
+            values.get(other, self.settings[other].default) in wanted
+            for other, wanted in used_when.items()
+        )
 
     @model_validator(mode="after")
     def check_used_when(self):

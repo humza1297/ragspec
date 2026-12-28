@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -76,3 +77,55 @@ def test_check_survives_output_that_cannot_show_every_letter(tmp_path):
     assert result.returncode == 1
     assert b"Traceback" not in result.stderr
     assert b"generation.temperature must be a number from 0 to 2" in result.stdout
+
+
+def test_init_writes_a_file_that_passes_check(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    result = run("init")
+    assert result.exit_code == 0
+    assert "rag.yaml" in result.output
+    assert {file.name for file in tmp_path.iterdir()} == {"rag.yaml", "rag.schema.json"}
+    assert "$schema=rag.schema.json" in (tmp_path / "rag.yaml").read_text(encoding="utf-8")
+    json.loads((tmp_path / "rag.schema.json").read_text(encoding="utf-8"))
+    assert run("check").output == "rag.yaml is valid.\n"
+
+
+def test_init_never_replaces_a_settings_file(tmp_path):
+    file = tmp_path / "rag.yaml"
+    file.write_text("mine", encoding="utf-8")
+    result = run("init", file)
+    assert result.exit_code == 1
+    assert "already exists" in result.output
+    assert file.read_text(encoding="utf-8") == "mine"
+    assert not (tmp_path / "rag.schema.json").exists()
+
+
+def test_init_explains_a_folder_that_is_missing(tmp_path):
+    result = run("init", tmp_path / "nope" / "rag.yaml")
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "folder" in result.output
+
+
+def test_show_lists_the_settings(tmp_path):
+    file = tmp_path / "rag.yaml"
+    file.write_text("retrieval:\n  top_k: 10\n", encoding="utf-8")
+    result = run("show", file)
+    assert result.exit_code == 0
+    assert "10 *" in result.output
+
+
+def test_show_explains_a_broken_file_instead(tmp_path):
+    file = tmp_path / "rag.yaml"
+    file.write_text("retrieval:\n  top_k: -3\n", encoding="utf-8")
+    result = run("show", file)
+    assert result.exit_code == 1
+    assert "but got -3." in result.output
+    assert "Default" not in result.output
+
+
+@pytest.mark.parametrize("command", ["check", "show"])
+def test_a_missing_file_points_to_init(tmp_path, command):
+    result = run(command, tmp_path / "rag.yaml")
+    assert result.exit_code == 1
+    assert "ragspec init" in result.output

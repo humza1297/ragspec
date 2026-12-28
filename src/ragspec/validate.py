@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import dataclass, field
+from typing import Any
 
 from ruamel.yaml import YAML
 from ruamel.yaml.constructor import DuplicateKeyError
@@ -12,10 +13,14 @@ from ragspec.spec import Spec, closest, describe, in_words
 
 @dataclass
 class CheckResult:
-    """Errors must be fixed. Notes are worth knowing, but the file still works."""
+    """Errors must be fixed. Notes are worth knowing, but the file still works.
+
+    `values` holds the settings written in the file, by full name.
+    """
 
     errors: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    values: dict[str, Any] = field(default_factory=dict)
 
 
 def check_text(text: str, spec: Spec) -> CheckResult:
@@ -81,7 +86,7 @@ def check_data(data, spec: Spec) -> CheckResult:
             )
 
     settings = spec.settings
-    known, wrong = {}, set()
+    known, wrong = result.values, set()
     for (group_name, name), value in values.items():
         full_name = f"{group_name}.{name}"
         if name not in spec.groups[group_name].settings:
@@ -101,14 +106,9 @@ def check_data(data, spec: Spec) -> CheckResult:
         # A setting left at its default isn't a choice being ignored, so it needs no note.
         if full_name in wrong or value == setting.default or wrong & setting.used_when.keys():
             continue
-        if setting.used_when and not any(
-            known.get(other, settings[other].default) in wanted
-            for other, wanted in setting.used_when.items()
-        ):
-            conditions = [f"{other} is {in_words(v)}" for other, v in setting.used_when.items()]
+        if not spec.is_used(full_name, known):
             result.notes.append(
-                f"{full_name} has no effect right now. "
-                f"It is only used when {', or '.join(conditions)}."
+                f"{full_name} has no effect right now. It is only used when {setting.condition}."
             )
     return result
 
