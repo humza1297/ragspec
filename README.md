@@ -2,18 +2,26 @@
 
 **One readable YAML file for the settings of a RAG project.** Every setting shows what it does, what values are allowed and what the default is, so you can see what your RAG is doing and change it safely.
 
-> **Status: early development.** Only `ragspec check` works so far; the other commands are planned.
+> **Status: early development.** `ragspec init`, `check` and `show` work so far; the other commands are planned.
 
 ## The idea
 
 ```yaml
 retrieval:
-  # How passages are found.
-  # Allowed: bm25 | dense | hybrid_rrf | hybrid_cc    Default: bm25
+  # How to search for passages.
+  # Allowed:
+  #   bm25: matches keywords
+  #   dense: matches meaning, using the embedding model
+  #   hybrid_rrf: does both and merges them by rank
+  #   hybrid_cc: does both and merges them by weighted score
+  # Default: bm25
   method: hybrid_cc
 
-  # Number of passages given to the model.
-  # Allowed: whole number, 1 to 50    Default: 5    Try: 3, 5, 10
+  # Number of passages given to the model. More passages are likelier to include the answer,
+  # but add unrelated text.
+  # Allowed: a whole number from 1 to 50
+  # Default: 5
+  # Try: 3, 5, 10
   top_k: 5
 ```
 
